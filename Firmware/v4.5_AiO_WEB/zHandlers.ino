@@ -160,6 +160,13 @@ uint32_t      vtgRxCount   = 0;
 // HPR from the UM982 (a single-antenna receiver sends none)
 char          hprHeading[16] = {};
 int32_t       hprUtcCs     = -1;
+static bool implementHprFieldsOk = false;
+static bool implementNumber(const char* field, double low, double high)
+{
+    char* end;
+    double value = strtod(field, &end);
+    return end != field && !*end && isfinite(value) && value >= low && value <= high;
+}
 int           hprQf        = -1;
 float         hprPitch     = 0;      // antenna-baseline pitch = vehicle roll (shown by FUSION_DEBUG only)
 uint32_t      hprMs        = 0;
@@ -616,6 +623,8 @@ void HPR_Handler()
     argCopy(2, pitch,      sizeof(pitch));
     argCopy(4, qf,         sizeof(qf));
 
+    implementHprFieldsOk = implementNumber(hprHeading, 0, 360)
+        && implementNumber(pitch, -45, 45) && strcmp(qf, "4") == 0;
     hprTake('U', hprHeading, utcCs(t), (qf[0] != '\0') ? atoi(qf) : 0, atof(pitch));
 }
 
@@ -797,6 +806,7 @@ static void sendStandard(const char* track, const char* kmh, float r, float p)
 //               fix-to-fix only). Roll and pitch: TM171, x 10.
 static void sendClassic(const char* kmh, float r, float p)
 {
+    bool implementImuReady = false;
     char body[200], knots[16], heading[20], roll[16], pitch[16];
     dtostrf((kmh[0] != '\0' ? atof(kmh) : 0.0f) / 1.852f, 1, 3, knots);   // speed in knots
 
@@ -828,6 +838,7 @@ static void sendClassic(const char* kmh, float r, float p)
         // turns the right way and already points the right way. Until then 65535 = no IMU, and AgOpenGPS
         // uses fix-to-fix only. Roll and pitch go out in any case.
         const bool imuHeadingOk = epochTmOk && yawSignLocked && (offsetSeeded || cfg.tm171YawSign != 0);
+        implementImuReady = imuHeadingOk && isfinite(lastOut) && isfinite(r) && fabsf(r) <= 45;
         if (epochTmOk)
         {
             long h10 = lroundf(lastOut * 10.0f);
@@ -849,10 +860,32 @@ static void sendClassic(const char* kmh, float r, float p)
                  altitude, ageDGPS, knots, heading, roll, pitch);
         lastSentKind = 3;
     }
-    if (implementMode())                                   // an implement's GPS: its WORK input as one more field at the
-    {                                                      //   end, W1 closed to ground / W0 open (zImplement.ino)
+    if (implementMode())
+    {
+        // Repeated GGA times must not renew a stationary receiver's data indefinitely.
+        static int32_t lastUtc = -1;
+        static uint32_t firstArrival = 0;
+        if (ggaUtcCs != lastUtc) { lastUtc = ggaUtcCs; firstArrival = ggaMs; }
+        const uint32_t now = millis();
+        const uint32_t gpsAge = ggaUtcCs < 0 ? UINT32_MAX : now - firstArrival;
+        const uint32_t imuAge = TM171lastData;
+        const bool dual = lastSentKind == 2;
+        uint32_t age = dual ? now - hprMs : imuAge;
+        if (dual && epochTmOk && imuAge > age) age = imuAge;
+        const bool rawFixed = epochDual && epochHprQf == 4 && classicSrc == 1 && !blendLeft
+            && (dualSrc == 'F' ? dualF9pRollCurrent && !dualF9pRefMiss
+                               : dualSrc == 'U' && implementHprFieldsOk);
+        const bool ready = gpsAge < 300 && age < TM171_FRESH_MS
+            && (dual ? rawFixed && implementNumber(roll, -45, 45)
+                     && (!epochTmOk || !imuFrozen)
+                     : implementImuReady && !imuFrozen);
         const size_t n = strlen(body);
-        snprintf(body + n, sizeof(body) - n, ",W%c", implementWorkClosed() ? '1' : '0');
+        // Leave room for $, checksum, CRLF and NUL in sendSentence's 200-byte buffer.
+        if (n > 193) return;
+        const int added = snprintf(body + n, sizeof(body) - n, ",W%c,G%lu,A%lu,%c%c",
+            implementWorkClosed() ? '1' : '0', (unsigned long)gpsAge, (unsigned long)age,
+            dual ? 'D' : 'I', ready ? '1' : '0');
+        if (added < 0 || n + added > 193) return;
     }
     sendSentence(body, 0);
     for (uint8_t i = 1; i < SENT_SLOTS; i++) lastSent[i][0] = '\0';

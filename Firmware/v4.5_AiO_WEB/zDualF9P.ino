@@ -51,6 +51,7 @@ float    dualF9pBaseline = 0;             // cm
 float    dualF9pRoll     = 0;             // degrees
 uint8_t  dualF9pCarr     = 0;             // carrSoln: 0 none, 1 float, 2 fixed
 uint16_t dualF9pFlags    = 0;
+bool     dualF9pRollCurrent = false;     // never certify a retained roll for implement guidance
 bool     dualF9pRefMiss  = false;         // refPosMiss / refObsMiss: the first F9P's corrections (RTCM over UART2) do not reach the second
 bool     dualF9pHeadingValid = false;     // relPosHeadingValid
 int8_t   dualF9pTemp   = RX_TEMP_NONE;    // AiO_WEB 4 Nov 2026: its temperature (UBX-MON-SYS tempValue, zReceiver.h)
@@ -246,7 +247,8 @@ static void relPosNed(const uint8_t* p, uint16_t len)
     dualF9pHeadingValid = headingValid;
     dualF9pBaseline = (float)baseline;
     dualF9pHeading  = (float)heading;
-    if (baseline > 0.5 && fabs(down) <= baseline) dualF9pRoll = (float)(asin(down / baseline) * -RAD_TO_DEG);
+    dualF9pRollCurrent = baseline > 0.5 && fabs(down) <= baseline;
+    if (dualF9pRollCurrent) dualF9pRoll = (float)(asin(down / baseline) * -RAD_TO_DEG);
 
     int qf = 0;
     if (fixOk && diffSoln && relPosValid && headingValid) qf = carr == 2 ? 4 : carr == 1 ? 5 : 0;
