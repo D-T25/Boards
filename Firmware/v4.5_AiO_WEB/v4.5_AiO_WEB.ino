@@ -136,6 +136,8 @@ byte velocityPWM_Pin = 36;
 #include "zRtcm.h"                      // RTCM messages counted (radio, NTRIP), zStatus.ino
 #include "zReceiver.h"                  // receiver identification, u-blox settings (zReceiver.ino)
 #include "zImu.h"                       // TM171 or BNO085 (zImu.ino)
+#include "zWheelImu.h"                  // the wheel IMU node on the CAN bus (zWheelImu.ino)
+#include "zTractorCan.h"                // a steer-ready tractor on the CAN bus (zTractorCan.ino)
 #include "zVersion.h"                    // FW_NAME, FW_VERSION
 #include <Wire.h>
 
@@ -244,6 +246,7 @@ void setup()
                        (unsigned)cfg.softStartX10ms * 10, (unsigned)cfg.currentKickX10ms * 10, cfg.steerLoop100 ? 100u : 40u);
         if (cfg.wasCheckOff) StatusLog.line("[boot] WAS check OFF (bench setting): a broken WAS wire does not stop autosteer");
     }
+    if (wasIsImu()) StatusLog.line(PSTR("[boot] Wheel angle from the wheel IMU (the node on the CAN bus), chosen on the Settings tab: autosteer blocked until a turn and a straight stretch have set its angle"));
     if (ledMode == LED_MODE_OLD) StatusLog.line("[boot] Board LEDs: the old meanings (AiO v4 firmware), chosen on the Settings tab");
     if (cfg.simMode && implementMode())
         StatusLog.line("[boot] Simulator mode is on, but not used: an implement's GPS sends its positions to UDP %u", IMPLEMENT_PORT);
@@ -268,6 +271,7 @@ void setup()
     // zImu.ino: TM171 or BNO085 (RVC) on Serial5, else BNO085 on I2C. Roll always comes from
     // it; heading whenever there is no valid dual heading (always with an F9P / X20P).
     imuSetup();
+    rollCheckLoad();                    // the roll check's saved values, for this IMU (zRollCheck.ino)
 
     CAN_Setup();
 
@@ -281,8 +285,8 @@ void setup()
         while (millis() - detectStart < 2000)
         {
             // Keep emptying the IMU serial buffer during this 2 s wait. The TM171 sends
-            // ~25 packets/s (a BNO085 in RVC mode 100) and the 512-byte buffer fills in under
-            // a second; the bytes dropped when it overflows cut a packet in half (bad CRC at start-up).
+            // packets at ~25 Hz (a BNO085 in RVC mode 100 Hz) and the 512-byte buffer fills in
+            // under a second; the bytes dropped when it overflows cut a packet in half (bad CRC at start-up).
             imuProcess();
             dualF9pProcess();   // same for the GPS2 port: the second F9P,
             xiaoProcess();      // or the XIAO (its boot lines and first hello)
@@ -292,7 +296,11 @@ void setup()
             if (isKeya) break;
         }
     }
-    if (!isKeya && !implementMode())
+    tcanBegin();                         // a steer-ready tractor's brand chosen: its address on the bus (zTractorCan.ino)
+    steerLoopApply();                    // (its own loop rate, known only now that no Keya answered; Autosteer.ino)
+    if (tractorSteer())
+        StatusLog.line(PSTR("[boot] Steering through the tractor's own CAN bus: %s, chosen on the Settings tab"), tcanBrandName(tractorBrand));
+    else if (!isKeya && !implementMode())
         StatusLog.line("[boot] No Keya heartbeat: steering by the valve / motor driver set in the program (Cytron, IBT2, Danfoss); a Keya found later will be used");
 
     gnssFlushAfterSetup();   // drop the stale GPS data that piled up while setup() was blocking
@@ -317,6 +325,8 @@ void loop()
 
     loopAt(1);
     KeyaBus_Receive();
+    loopAt(16);
+    wimuLoop(millis());                           // the wheel IMU: lost node, history (zWheelImu.ino; test only)
 
     // Forward incoming bytes from AgIO/NTRIP to the receiver (RTCM corrections)
     loopAt(2);

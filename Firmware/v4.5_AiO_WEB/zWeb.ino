@@ -17,6 +17,8 @@
 //     the receiver check (zRxCheck.ino): POST /api/gps act=ckcheck / ckscan / ckbaud / ckload / ckdump,
 //     GET /api/rxdump: the settings read by "Read all settings" as a u-center configuration file
 //   - Machine: the machine module (sprayer Nano, PGN 160 on UDP 9999), only once it has been heard (zMachine.ino)
+//   - CAN: what is heard on the CAN bus, by identifier (GET /api/can, zCanMonitor.ino; it only listens); a Keya
+//     without a WAS: "The wheels are straight now" (POST /api/keya act=zero, zKeyaZero.ino)
 //   - Firmware update (zOTA.ino) and restart
 //   - the report (GET /api/diag + the other answers, put together by the page): Firmware tab
 //   the autosteer safety (zSafety.ino), the steering settings from the program, the radio
@@ -298,6 +300,7 @@ static void steerSafeOff()
     else                          digitalWrite(DIR1_RL_ENABLE, 0);
     pwmDrive = 0;
     if (isKeya) disableKeyaSteer();
+    keyaIntendToSteer = false;          // (else motorDrive() sends the Keya, or the tractor's steering, a new "steer")
     motorDrive();
 }
 
@@ -317,7 +320,7 @@ static const char* fixNameOf(int q)
     }
 }
 
-// The module's state as one JSON object: the web page (/api/status) and, once a second, the XIAO
+// The module's state as one JSON object: the web page (/api/status) and, at 1 Hz, the XIAO
 // (zXiao.ino, so its WiFi page can show it). full = also what only the web page shows (the
 // steering settings, the start reason, the long texts), so the XIAO's copy stays well below its 3 kB.
 FLASHMEM void statusJson(Json& j, uint32_t now, bool full)
@@ -439,10 +442,11 @@ FLASHMEM void statusJson(Json& j, uint32_t now, bool full)
     j.u("late", hprLateCount);
     j.str("src", dualSrc == 'F' ? "f9p" : dualSrc == 'U' ? "um982" : "");   // AiO_WEB: UM982 HPR or second F9P (zDualF9P.ino)
     if (full) { dualF9pJson(j); rxCkStatusJson(j, RXCK_GPS2); }   // the second F9P: its data, and the receiver check's summary
+    if (full && imuType != IMU_NONE) rollCheckJson(j);   // AiO_WEB: the IMU's roll against the antennas' (zRollCheck.ino)
     j.close();
 
     j.obj("tm");
-    j.str("type", imuType == IMU_NONE ? "" : imuName());   // TM171 or BNO085 (zImu.ino)
+    j.str("type", imuType == IMU_NONE ? "" : imuName());   // TM171, BNO085 or LSM6DSK320X (zImu.ino)
     j.str("port", imuWhere());
     j.bo("ok", epochTmOk);
     j.bo("seen", TM171DataSeen);
@@ -469,6 +473,7 @@ FLASHMEM void statusJson(Json& j, uint32_t now, bool full)
     j.i("calibAgo", tmCalibDoneMs ? (long)((now - tmCalibDoneMs) / 1000) : -1);
     j.u("calibN", tmCalibCount);
     if (imuType == IMU_TM171) tm171SettingJson(j);    // "set": the TM171's settings as read (TM171.ino)
+    if (full && imuType != IMU_NONE) startDirJson(j); // "sdir": the start direction test (zStartDir.ino)
     j.close();
 
     j.obj("steer");
@@ -478,12 +483,12 @@ FLASHMEM void statusJson(Json& j, uint32_t now, bool full)
     j.bo("switchOn", steerSwitch == 0);
     j.bo("active", autosteerEngaged());
     j.bo("moving", tractorMoving());   // the page greys out what is refused then (firmware update, TM171 calibration)
-    j.str("motor", isKeya ? "Keya" : steerConfig.IsDanfoss ? "Danfoss" : steerConfig.CytronDriver ? "Cytron" : "IBT2");
+    j.str("motor", tractorSteer() ? PSTR("the tractor's own (CAN)") : isKeya ? "Keya" : steerConfig.IsDanfoss ? "Danfoss" : steerConfig.CytronDriver ? "Cytron" : "IBT2");
     j.num("aogKmh", programKmh(), 1);  // 0 and "no line" once the program is silent (programKmh, Autosteer.ino)
     j.i("guidance", guidanceStatus);
     j.i("line", gpsSpeedUpdateTimer < PROGRAM_KMH_FRESH_MS ? lineDist : 255);   // distance to the guidance line, the lightbar byte (Autosteer.ino)
     j.u("loopMs", loopTimeMs);        // AiO_WEB: the steering loop set, 25 ms (40 Hz) or 10 ms (100 Hz), and
-    j.u("loopHz", steerLoopHz);       //   the loops per second measured (zSafety.ino)
+    j.u("loopHz", steerLoopHz);       //   the loop rate measured, Hz (zSafety.ino)
     // zSafety.ino: the WAS reading and its check, the kickout sensor, why it last went off
     j.bo("adc", Autosteer_running);
     j.i("wasRaw", wasRaw);
@@ -506,10 +511,25 @@ FLASHMEM void statusJson(Json& j, uint32_t now, bool full)
     j.str("off", offName(offCause));
     j.i("offAgo", offMs ? (long)((now - offMs) / 1000) : -1);
     j.i("offVal", offValue);
-    j.bo("wasless", isKeya && !steerConfig.SingleInputWAS);   // AiO_WEB: wheel angle from the Keya position
+    if (offCause == SO_WHEEL_IMU) j.str(PSTR("offTxt"), wimuStateText((uint8_t)offValue));
+    if (offCause == SO_STUCK) j.str(PSTR("offTxt"), steerStuckText());
+    if (offCause == SO_TRACTOR) j.str(PSTR("offTxt"), tcanWhyText((uint8_t)offValue));
+    if (kickAtRest) j.bo(PSTR("kickRest"), true);   // the kickout sensor is at its limit with autosteer off
+    j.bo("wasless", isKeya && !steerConfig.SingleInputWAS && !wasIsImu());   // AiO_WEB: wheel angle from the Keya position
     j.bo("keyaLost", keyaLost);        // AiO_WEB: no Keya heartbeat (KeyaCANBUS.ino)
     j.bo("keyaBlock", keyaBlock);
+    j.bo(PSTR("kzKnown"), kzKnown);     // AiO_WEB: a Keya without a WAS, its wheel zero (zKeyaZero.ino)
+    j.bo(PSTR("kzBlock"), kzBlock);
+    j.bo(PSTR("imuWas"), wasIsImu());   // AiO_WEB: the wheel angle from the wheel IMU (zWheelImu.ino), and why it blocks autosteer
+    if (wasIsImu())
+    {
+        j.bo(PSTR("imuBlock"), wimuBlock);
+        j.str(PSTR("imuWhy"), wimuBlockText());        // "": known, only a steer switch left on is waited for
+    }
+    tcanJson(j, now);                   // AiO_WEB: a tractor steered through its own CAN bus (zTractorCan.ino), with a brand chosen
     if (full) keyaJson(j);
+    if (full) canMonitorJsonShort(j, now);   // AiO_WEB: the CAN bus in short (zCanMonitor.ino)
+    if (full) wimuJson(j, now);        // AiO_WEB: the wheel IMU node (zWheelImu.ino)
     j.close();
 
     if (full)
@@ -665,6 +685,8 @@ FLASHMEM static void settingsJson(Json& j)
     j.i("steerLoop100", cfg.steerLoop100);
     j.i("role", roleSaved);                   // 0 tractor, 1 implement: saved in its own place, taken at the next start (zSettings.h)
     j.i("ledMode", ledMode);                  // the board LEDs' meanings: 0 AiO 26, 1 old; its own place too, used at once (zLeds.ino)
+    j.i(PSTR("wasFrom"), wasFrom);            // the wheel angle: 0 the WAS, 1 the wheel IMU; its own place too, used at once (zSettings.h)
+    j.i(PSTR("tractorBrand"), tractorBrand);  // a tractor steered through its own CAN bus: 0 none, its brand; the same (zSettings.h)
     j.close();
     j.i("roleNow", roleNow);                  // ...and the one running now
     j.bo("saved", cfgFromEeprom);
@@ -703,6 +725,24 @@ static void apiSettingsPost(Client& c, const char* body)
         if (!parseIntStrict(v, n) || n < LED_MODE_V26 || n > LED_MODE_OLD) { webSendError(c, 400, "invalid value for ledMode"); return; }
         leds = (int)n;
     }
+    // where the wheel angle comes from (zSettings.h): the same. Not while autosteer steers by the one in use
+    int from = wasFrom;
+    if (!defaults && formValue(body, PSTR("wasFrom"), v, sizeof(v)))
+    {
+        long n;
+        if (!parseIntStrict(v, n) || n < WAS_FROM_SENSOR || n > WAS_FROM_IMU) { webSendError(c, 400, PSTR("invalid value for wasFrom")); return; }
+        from = (int)n;
+    }
+    if (defaults) from = WAS_FROM_SENSOR;
+    // a tractor steered through its own CAN bus (zSettings.h): the same
+    int brand = defaults ? (int)TB_NONE : (int)tractorBrand;
+    if (!defaults && formValue(body, PSTR("tractorBrand"), v, sizeof(v)))
+    {
+        long n;
+        if (!parseIntStrict(v, n) || n < TB_NONE || n >= TB_COUNT) { webSendError(c, 400, PSTR("invalid value for tractorBrand")); return; }
+        brand = (int)n;
+    }
+    if ((from != wasFrom || brand != tractorBrand) && autosteerEngaged()) { webSendError(c, 409, PSTR("autosteer is engaged - disengage it first")); return; }
     if (defaults) { settingsDefaults(s); leds = LED_MODE_V26; }
     else
     {
@@ -766,6 +806,28 @@ static void apiSettingsPost(Client& c, const char* body)
         ledModeSave((uint8_t)leds);
         StatusLog.line(ledMode == LED_MODE_OLD ? "[web] Board LEDs: the old meanings (AiO v4 firmware): no orange, GPS green = dual-antenna heading"
                                                : "[web] Board LEDs: the AiO 26 meanings: orange = in between, GPS green = RTK fixed");
+    }
+    if (from != wasFrom)
+    {
+        wasFromSave((uint8_t)from);
+        wimuFromChanged();
+        if (!implementMode())
+            StatusLog.line(wasFrom == WAS_FROM_IMU ? PSTR("[web] Wheel angle from the wheel IMU (the node on the CAN bus), not the WAS: autosteer blocked until a turn and a straight stretch have set its angle")
+                                                   : PSTR("[web] Wheel angle from the WAS again (or a Keya without a WAS): the wheel IMU is only shown"));
+    }
+    if (brand != tractorBrand)
+    {
+        const bool was = tractorSteer();
+        if (was) tcanDrive(0, false);    // the last word to the tractor left: "do not steer"
+        tractorSave((uint8_t)brand);
+        tcanBegin();
+        steerLoopApply();
+        if (!was) wimuFromChanged();     // (the zeros of the Keya and the wheel IMU: learned again before they steer)
+        if (!implementMode())
+            StatusLog.line(!brand ? PSTR("[web] Tractor's own steering: off, nothing more is sent on its CAN bus")
+                         : isKeya ? PSTR("[web] Tractor's own steering: %s chosen, but a Keya is on the CAN bus and steers: nothing is sent to the tractor")
+                                  : PSTR("[web] Tractor's own steering: %s, through its CAN bus - the WAS, the wheel IMU and the board's motor output are not used"),
+                           tcanBrandName((uint8_t)brand));
     }
     if (loopChanged) steerLoopApply();   // Autosteer.ino: the loop time, the ADS1115 rate, the kickout filters
     if (xiaoChanged) { gps2Begin(); xiaoSettingsChanged(); }   // AiO_WEB: Serial2 at the new speed (zDualF9P.ino)
@@ -853,6 +915,41 @@ static void apiGpsGet(Client& c)
     Json j(webBuf, sizeof(webBuf));
     receiverJson(j);
     webSendJson(c, 200, webBuf);
+}
+
+// "from" of the address, a row number (unsigned 32-bit, as wimuCsv() and canLogText() count them): false for anything
+// else. Not there: 0, the oldest row
+FLASHMEM static bool webRowFrom(uint32_t& from)
+{
+    char v[16];
+    uint64_t f = 0;
+    from = 0;
+    if (!formValue(rq.query, "from", v, sizeof(v))) return true;
+    if (v[0] == '\0') return false;
+    for (const char* p = v; *p; p++)
+    {
+        if (*p < '0' || *p > '9') return false;
+        if ((f = f * 10 + (uint64_t)(*p - '0')) > 0xFFFFFFFFull) return false;
+    }
+    from = (uint32_t)f;
+    return true;
+}
+
+// GET /api/wimu?from=N: the wheel IMU's history (zWheelImu.ino) as CSV lines, from row N on, 120 at most. The
+// first line, "next,<row>" (always 16 bytes), says which row to ask for next: the page asks until no line comes and
+// saves them as one file; a "next" below the row it asked for means the module restarted meanwhile (the file is cut
+// short). A "from" that is not a row number: 400. Through the XIAO too (webBuf goes out in pieces from webLoop()).
+FLASHMEM static void apiWimu(Client& c)
+{
+    uint32_t from;
+    if (!webRowFrom(from)) { webSendError(c, 400, PSTR("invalid value for from")); return; }
+    uint32_t next = 0;
+    const size_t head = 16;
+    const size_t n = wimuCsv(from, webBuf + head, sizeof(webBuf) - head, &next);
+    char first[24];
+    snprintf(first, sizeof(first), "next,%010lu\n", (unsigned long)next);
+    memcpy(webBuf, first, head);                         // (without its '\0': the rows follow)
+    webSend(c, 200, "text/plain; charset=utf-8", webBuf, head + n);
 }
 
 // GET /api/rxdump: the settings "Read all settings" found different from the factory defaults, as a u-center
@@ -977,10 +1074,10 @@ static void otaRefuse(Client& c, int code, const char* why, uint32_t got)
 // gives a few km/h of noise (a UM982 with a GPS fix on the bench: 2.7 km/h).
 // Not checked on a bench: the simulator mode on, or a wheel angle that a tractor does not give (the
 // WAS voltage out of range - no WAS - or an angle beyond the WAS map, +-50 deg). A Keya used as the
-// WAS has no WAS voltage: only its angle counts. The program's simulator gives a speed there.
+// WAS (or the wheel IMU) has no WAS voltage: only its angle counts. The program's simulator gives a speed there.
 static bool tractorMoving()
 {
-    const bool keyaWas = isKeya && !steerConfig.SingleInputWAS;
+    const bool keyaWas = wasIsImu() || tractorSteer() || (isKeya && !steerConfig.SingleInputWAS);   // (or the wheel IMU, zWheelImu.ino, or the tractor's own steering)
     const bool angleOdd = (!keyaWas && wasOut) ||
                           ((keyaWas || wasVoltsOk()) && (steerAngleActual < inputWAS[0] || steerAngleActual > inputWAS[WAS_MAP_N - 1]));
     const bool bench = cfg.simMode || angleOdd;
@@ -1102,8 +1199,47 @@ FLASHMEM static void apiSetPortConfig(Client& c, const char* body)
     webSend(c, 200, "text/plain", "OK", 2);
 }
 
+// GET /api/can: what is heard on the CAN bus, by identifier (zCanMonitor.ino). GET /api/can?from=N: the frames one by one
+// from number N on, for the page's recording (canLogText). POST /api/can act=clear: the table afresh.
+FLASHMEM static void apiCanGet(Client& c)
+{
+    char v[2];
+    if (formValue(rq.query, "from", v, sizeof(v)))
+    {
+        uint32_t from;
+        if (!webRowFrom(from)) { webSendError(c, 400, PSTR("invalid value for from")); return; }
+        webSend(c, 200, "text/plain; charset=utf-8", webBuf, canLogText(from, webBuf, sizeof(webBuf)));
+        return;
+    }
+    Json j(webBuf, sizeof(webBuf));
+    canMonitorJson(j, millis());
+    webSendJson(c, 200, webBuf);
+}
+
+FLASHMEM static void apiCanPost(Client& c, const char* body)
+{
+    char act[12];
+    if (!formValue(body, "act", act, sizeof(act))) { webSendError(c, 400, PSTR("no act")); return; }
+    if (!strcmp(act, PSTR("clear"))) canMonitorClear();
+    else { webSendError(c, 400, PSTR("unknown act")); return; }
+    webSendJson(c, 200, "{\"ok\":true}");
+}
+
+// POST /api/keya act=zero: a Keya without a WAS, "The wheels are straight now" (zKeyaZero.ino), only with autosteer off
+FLASHMEM static void apiKeyaPost(Client& c, const char* body)
+{
+    char act[12];
+    if (!formValue(body, "act", act, sizeof(act))) { webSendError(c, 400, PSTR("no act")); return; }
+    if (strcmp(act, PSTR("zero"))) { webSendError(c, 400, PSTR("unknown act")); return; }
+    if (autosteerEngaged()) { webSendError(c, 409, PSTR("autosteer is engaged - disengage it first")); return; }
+    const char* why = "";
+    if (!keyaZeroSetNow(&why)) { webSendError(c, 409, why); return; }
+    webSendJson(c, 200, "{\"ok\":true}");
+}
+
 // POST /api/imu act=calib (TM171 gyro calibration, RAM) / act=install (new install calibration, flash) /
-// act=calibstop (TM171.ino)
+// act=calibstop (TM171.ino) / act=rollrelearn (the roll check learns again, zRollCheck.ino) /
+// act=startdir&on=1|0 (the start direction test, zStartDir.ino)
 static void apiImuPost(Client& c, const char* body)
 {
     char act[16];
@@ -1116,6 +1252,13 @@ static void apiImuPost(Client& c, const char* body)
         if (!tm171CalibStart(act[0] == 'i' ? TMC_KIND_INSTALL : TMC_KIND_GYRO, &why)) { webSendError(c, 409, why); return; }
     }
     else if (!strcmp(act, "calibstop")) tm171CalibStop("web page");
+    else if (!strcmp(act, "rollrelearn")) rollCheckRelearn();   // only a warning learns again: allowed while steering
+    else if (!strcmp(act, "startdir"))               // it only measures and logs: allowed while steering
+    {
+        char v[4];
+        if (!formValue(body, "on", v, sizeof(v)) || (strcmp(v, "1") && strcmp(v, "0"))) { webSendError(c, 400, "on=1 or on=0"); return; }
+        startDirSet(v[0] == '1');
+    }
     else if (!strcmp(act, "setread"))
     {
         if (imuType != IMU_TM171) { webSendError(c, 409, "no TM171 found"); return; }
@@ -1251,7 +1394,7 @@ static void webDone()
 // A refused upload (otaRefuse): what has come of its body is read and dropped, never waiting for more; the answer
 // once it is all in, or 5 s after the last bytes, or never when the browser has gone. And WEB_DRAIN_MAX_MS after
 // the refusal at the latest: the page's other requests wait for this one (one request at a time), and a file
-// that trickles in, a few bytes every second, would hold the page for as long as it liked.
+// that trickles in at a few bytes/s would hold the page for as long as it liked.
 static void webDrainStep()
 {
     Client& c = *rq.cl;
@@ -1302,7 +1445,7 @@ FLASHMEM static void apiDiag(Client& c)
     j.u("n", loopCount);
     j.u("maxUs", loopMaxUs);
     j.u("max5sUs", loopMax5Us);
-    j.u("hz", loopHz);                                         // loops per second, last whole 5 s window
+    j.u("hz", loopHz);                                         // loop rate (Hz), last whole 5 s window
     j.arr("steps");                                            // where the time goes (zSafety.ino loopAt)
     for (uint8_t k = 0; k < LOOP_STEPS; k++)
     {
@@ -1367,10 +1510,14 @@ static void webDispatch()
     else if (get  && !strcmp(rq.path, "/api/gps"))      apiGpsGet(c);
     else if (post && !strcmp(rq.path, "/api/gps"))      apiGpsPost(c, body);
     else if (get  && !strcmp(rq.path, "/api/rxdump"))   apiRxDump(c);
+    else if (get  && !strcmp(rq.path, "/api/wimu"))     apiWimu(c);              // the wheel IMU's history (zWheelImu.ino)
     else if (get  && !strcmp(rq.path, "/api/rxpass"))   apiRxPassGet(c);         // the receiver bridge (zRxPass.ino)
     else if (post && !strcmp(rq.path, "/api/rxpass"))   apiRxPassPost(c, body);
     else if ((get || post) && !strcmp(rq.path, "/goform/setPortConfig")) apiSetPortConfig(c, body);   // ubxfwupdate's speed (2218)
     else if (post && !strcmp(rq.path, "/api/imu"))      apiImuPost(c, body);     // AiO_WEB: TM171 calibration
+    else if (get  && !strcmp(rq.path, PSTR("/api/can")))  apiCanGet(c);            // the CAN monitor (zCanMonitor.ino)
+    else if (post && !strcmp(rq.path, PSTR("/api/can")))  apiCanPost(c, body);
+    else if (post && !strcmp(rq.path, PSTR("/api/keya"))) apiKeyaPost(c, body);    // a Keya without a WAS: its zero (zKeyaZero.ino)
     else if (get  && !strcmp(rq.path, "/api/note"))     apiNoteGet(c);           // the installation note (zSettings.ino)
     else if (post && !strcmp(rq.path, "/api/note"))     apiNotePost(c, body);
     else if (post && !strcmp(rq.path, "/api/revert"))                             // the previous firmware back (zOTA.ino)

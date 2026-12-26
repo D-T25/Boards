@@ -492,7 +492,7 @@ void World::run(uint32_t ms)
 {
     for (uint32_t t = 0; t < ms; t++)
     {
-        // AgOpenWeb: 239 (and 229) every 100 ms, a hello every second
+        // AgOpenWeb: 239 (and 229) at 10 Hz, a hello at 1 Hz
         if (aow.on && fake::clockMs - aow.last239 >= 100)
         {
             aow.last239 = fake::clockMs;
@@ -561,6 +561,7 @@ void World::run(uint32_t ms)
                     for (auto& o : mods) if (reachesModule(p, *o)) o->dev.rx.push_back(p);
                     continue;
                 }
+                if (p.dstPort == 9991 && p.dst == aow.ip && aow.on && !xiao.on) aow.dayLog.push_back({ p.ms, p.src, p.data });
                 if (p.dstPort != 9999) continue;
                 const bool toAll = p.dst == IPAddress(255, 255, 255, 255) || p.dst == IPAddress(aow.ip[0], aow.ip[1], aow.ip[2], 255);
                 if (xiao.on)

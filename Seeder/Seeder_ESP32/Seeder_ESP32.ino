@@ -33,7 +33,7 @@
 //       Teensy's Machine tab shows them all), and 221 (a text on the program's screen) when a section this module
 //       should drive has no relay following it, again every 60 s while the program asks for it (noRelaySections()).
 //   - no message from the program for 2 s (cable or Wi-Fi gone, tablet frozen): every section closes.
-//   - once a second "I am here" to the other sprayer and seed drill modules (UDP 8890, zPgnPeers.ino): another module
+//   - at 1 Hz "I am here" to the other sprayer and seed drill modules (UDP 8890, zPgnPeers.ino): another module
 //       with its IP, or another seed drill module on some of its sections, is said on the page, in the log and on the
 //       program's screen.
 //   - own Wi-Fi network "Seeder-xxxx" (password "agopengps" until changed), always on: the page at
@@ -66,7 +66,7 @@
 #include "dPage.h"
 
 #define FW_NAME             "Seeder_ESP32"
-#define FW_VERSION          "0.2.27"
+#define FW_VERSION          "0.2.28"
 
 // ---------------------------------------------------------------- board and pins
 // BOARD says which board this is (change the line below, or compile with -DBOARD=...):
@@ -191,8 +191,11 @@ uint32_t count239 = 0, count229 = 0, countHello = 0, countCrcErr = 0, countOther
 
 bool     staWasUp = false, ethWasUp = false;
 uint32_t restartAtMs = 0;       // the web page asked for a restart
-char     eventLog[12][96];      // the last events, for the page and the serial monitor
+#define  EVENT_LINES 12
+char     eventLog[EVENT_LINES][96];     // the last events, for the page, the serial monitor and the program's day log
 uint8_t  eventNext = 0;
+uint32_t eventCount = 0;                // the lines written since the start: the number of the last one
+uint32_t eventMs[EVENT_LINES];          // when each was written
 
 // ---------------------------------------------------------------- prototypes (functions in the z*.ino files)
 void settingsLoad();
@@ -216,6 +219,7 @@ void cutOffInit();
 uint8_t relayFn(uint8_t i);
 void noRelayTick();
 void invertTick();
+void logShareTick();
 uint64_t noRelaySections();
 const char* noRelayWhere();
 void peersStart();
@@ -277,13 +281,15 @@ void logEvent(const char* fmt, ...)
 {
     char* b = eventLog[eventNext];
     const uint32_t s = millis() / 1000;
+    eventMs[eventNext] = millis();
     int n = snprintf(b, sizeof(eventLog[0]), "%lu:%02lu ", (unsigned long)(s / 60), (unsigned long)(s % 60));
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(b + n, sizeof(eventLog[0]) - n, fmt, ap);
     va_end(ap);
     Serial.println(b);
-    eventNext = (eventNext + 1) % 12;
+    eventNext = (eventNext + 1) % EVENT_LINES;
+    eventCount++;
 }
 // ==== end shared "log-event"
 
@@ -358,25 +364,26 @@ void loop()
 
     udpPoll();                      // messages from the program
     peersPoll();                    // the other modules' "I am here"
+    logShareTick();                 // the events to the program's day log, UDP 9991
     server.handleClient();          // the web page
     dns.processNextRequest();       // captive page on the own network
     serialCommands();
     buttonTick();
 
-    if (now - last50 >= 50)         // 20 times a second
+    if (now - last50 >= 50)         // at 20 Hz
     {
         last50 = now;
         applyOutputs();
     }
 
-    if (now - last200 >= 200)       // 5 times a second, like the official module
+    if (now - last200 >= 200)       // at 5 Hz, like the official module
     {
         last200 = now;
         hydTick();
         sendSignOfLife();
     }
 
-    if (now - last1000 >= 1000)     // once a second
+    if (now - last1000 >= 1000)     // at 1 Hz
     {
         last1000 = now;
         noRelayTick();              // a section with no relay: the log, the page, the program's screen

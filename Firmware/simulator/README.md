@@ -25,16 +25,26 @@ A strip at the top of each page chooses the set-up:
 | Choice | Options |
 |---|---|
 | GPS | UM982 with two antennas, X20P, F9P, dual F9P |
-| IMU | TM171, BNO085 on I2C, BNO085 in RVC mode, none |
-| Steering | Cytron, IBT2, Danfoss, Keya motor |
+| IMU | TM171, BNO085 on I2C, BNO085 in RVC mode, LSM6DSK320X on I2C (the `AiO_Micro45_IMU` board), none |
+| Steering | Cytron, IBT2, Danfoss, Keya motor, Keya motor with no WAS (its wheel zero: found 5 m after moving off, or the page's button), the tractor's own through its CAN bus (the tractor of the choice CAN bus, a Case IH / New Holland when none is chosen there) |
+| CAN bus | Teensy page only: nothing else, or a pretend steer-ready tractor too, one of each kind the firmware knows (Claas, Claas Xerion with its own guidance steering it, Valtra, Massey Ferguson, McCormick, Case IH / New Holland, Fendt, JCB, Lindner, Cat MT late and early): its steering controller and its other messages, which the CAN tab names; the Settings tab's *Tractor's own steering* then steers it (park the tractor to change it) |
 | Program | AgOpenWeb, AgOpenGPS |
 | XIAO | on the GPS2 port, or not (a dual F9P takes that port, so no XIAO then) |
+| Wheel IMU | Teensy page only: a wheel IMU node on the CAN bus, as a test beside the WAS or steering instead of it, or none (the default); see below |
 | Machine module | see the list below |
 | Implement | Teensy page only: the seed drill or the sprayer, see below |
 | Tractor | driving with autosteer on, or parked |
 | XIAO chip | ESP32-C3 or ESP32-S3 (XIAO page only) |
 | Wi-Fi | module pages only, see below |
 | Other modules | module pages only, see below |
+
+**Wheel IMU** ([firmware README](../v4.5_AiO_WEB/README.md#wheel-imu)): the node is heard 2 s after the
+start and its card shows on the Status tab. As on the tractor, it waits for a turn (the first U-turn, about 110 s after
+the start, gives it both IMUs' directions), then for its zero on the next straight pass: ready about 125 s after the start.
+Parked, or with no IMU, it waits and says for what. Its angle is the pretend WAS's plus a small error; the pretend field has no gentle
+curves, so the scale stays "not learned", and a drift is shown after each later U-turn. **Save the last 5 minutes
+(CSV)** gets the pretend history in pieces, as from the module. When it steers instead of the WAS (the choice here, or Settings,
+Steering, Wheel angle from), autosteer waits until it is ready.
 
 **Machine module**:
 
@@ -110,6 +120,12 @@ One row per day, in short; the details are in the sections of this file (the lin
 
 | Date | What changed |
 |---|---|
+| 24 Dec 2026 | The check: on the Teensy page's Status and Machine tabs no value leaves its card, with the longest ones, in three columns and on a phone. A question box may take up to 5 s to open or close on a busy runner. |
+| 23 Dec 2026 | The IMU tab's start direction test: once switched on, a pretend start from standstill every minute (one in three in reverse), checked against the antennas with two of them. |
+| 22 Dec 2026 | Choice [CAN bus](#choosing-the-set-up): every steer-ready tractor the firmware knows; and [Steering](#choosing-the-set-up) by the tractor's own. Choice [Wheel IMU](#choosing-the-set-up): it can steer instead of the WAS. The check runs its two halves side by side. |
+| 21 Dec 2026 | The roll check's row and button. Steering choice Keya motor with no WAS (its wheel zero, the button); choice [CAN bus](#choosing-the-set-up) and the CAN tab (`/api/can`, `/api/keya`). |
+| 19 Dec 2026 | The check: the .bat's last line, a receiver silent a minute after Stop needs a power cut. The pretend wheel IMU node is a v2 with the board's chip: its card says so. |
+| 18 Dec 2026 | The choice [Wheel IMU](#choosing-the-set-up): a pretend wheel IMU node with its card, its learning, its messages and the CSV (`/api/wimu`); the check reads its state. IMU choice LSM6DSK320X (I2C). |
 | 16 Dec 2026 | The check: the bridge card closed on the right firmware (two F9P on HPG 1.13, a UM982), open on the X20P's HPG 2.11 and with the bridge on; program and file lines; the downloads from AOGConfigOMatic; the .bat (ASCII, CRLF, command, checks). |
 | 15 Dec 2026 | **Set up AgOpenGPS from your measures** 2.0: AgOpenWeb's planner makes its own turns now, so the page follows AgOpenGPS: its fields in cm and order, Omega / Wide / K-turn, the K-turn backing up past the turn line ([the page](#set-up-agopengps-from-your-measures)). |
 | 13 Dec 2026 | The check starts the receiver bridge on the Teensy page (GPS tab): the install buttons are then greyed out. It reads the bridge card's update command for an X20P, a second F9P (GPS2) and none for the UM982. |
@@ -156,7 +172,8 @@ The page's own JavaScript is not changed: what you see is the page as it is in t
 The Action `.github/workflows/simulator.yml`:
 
 - runs on every change under `Firmware/`, `Seeder/Seeder_ESP32/` or `Sprayer/Sprayer_ESP32/`
-- opens every tab in a browser as a check (`smoke-test.js`)
+- opens every tab in a browser as a check (`smoke-test.js`), the Teensy's pages and the modules' side by side
+  - on the Teensy page, for each set-up: the tabs and cards that show, and those left out with nothing on them
   - on the sprayer page, a flow meter test from Start to *Use this value*: the pulses counted, the result (the pulses divided by litres of the check's own) and its warning, the value in the field, the test in the list kept; then the *Sensors* card saved from a page with an older value (not sent, the test's value stays) and with a value typed (sent)
   - on the sprayer page, the rate control card: the lists offer the two valve pins and the 8 relays, automatic without a valve and one pin with one relay are refused, the valve saved on the pins, **+** counted, automatic on and off
   - in a web card, the module pages' own-network password: the pretend module's is changed first, so a box that offered the default by itself fails; another tab of the same browser must not have it; a refusal that comes after a newer one was typed keeps the newer; a Save whose answer is lost offers none; one typed in another card of the page is offered, also by a box already open (not over one typed in it); a wrong one typed over the kept one in the install box leaves the kept one

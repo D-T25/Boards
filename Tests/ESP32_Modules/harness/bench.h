@@ -6,8 +6,8 @@
    Licence: GNU General Public License v3 or later (file COPYING), WITHOUT ANY WARRANTY.
    SPDX-License-Identifier: GPL-3.0-or-later
 */
-// The bench runs in steps of 1 ms of pretend time: AgOpenWeb sends what the real program sends (PGN 239 ten
-// times a second, 229 with it on a tool of more than 16 sections, a hello every second), the sprayer turns the
+// The bench runs in steps of 1 ms of pretend time: AgOpenWeb sends what the real program sends (PGN 239 at 10
+// Hz, 229 with it on a tool of more than 16 sections, a hello at 1 Hz), the sprayer turns the
 // open valves into pressure and flow-meter pulses, every module runs loop() once, and what the modules send
 // reaches the tablet when the network lets it through. The relays are read from the board itself (pins, the
 // 74HC595 chain, the PCF8574 chips), never from the firmware's own variables.
@@ -113,6 +113,7 @@ struct Aow
     uint16_t  widthCm[16] = { 300, 300, 300, 300, 300, 300, 300, 300 };
     bool      send229 = true;               // false: an older program that never sends PGN 229
     std::vector<Heard> heard;               // what reached the tablet on UDP 9999
+    std::vector<Heard> dayLog;              // ... and on UDP 9991, the modules' events for its day log
 
     void send(const std::vector<uint8_t>& pkt, IPAddress dst = IPAddress(), uint16_t port = 8888);
     void sendMachineConfig(uint8_t raise, uint8_t lower, uint8_t hydEnable, bool invert);

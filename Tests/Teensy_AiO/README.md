@@ -5,12 +5,13 @@ Runs the real **Teensy firmware** (`Firmware/v4.5_AiO_WEB`) on a PC, with no boa
 - a WAS, a GPS receiver, an IMU, a valve or a Keya motor, the steer switch;
 - and AgOpenWeb on the network following a line.
 
-Five kinds of user play against it:
+Six kinds of user play against it:
 
 - one who sets everything up right;
 - one who never sets the module up;
 - one who types wrong settings;
 - one who wires things wrong;
+- one who fits a wheel IMU instead of the WAS, carelessly;
 - and the failures of a day in the field: a plug that comes out, the firmware hanging, a power dip, a bad network, a firmware update at the wrong time.
 
 For each, it checks what the steering outputs really do and whether the module tells the user about the mistake.
@@ -22,7 +23,9 @@ Each scenario runs on the kits it concerns, out of four ([The kits](#the-kits)):
 - UM982 with a Keya motor;
 - F9P + TM171 with a Danfoss valve.
 
-A full run takes about a minute.
+The careful user's wheel IMU has set-ups of its own: every right combination of parts ([below](#the-wheel-imu-as-the-was)).
+
+A full run takes two to three minutes.
 
 This is not a compile for the Teensy: the firmware is built for the PC, with a pretend Teensy core. The Teensy build itself stays the "Teensy firmware" check and Renato's Arduino IDE.
 
@@ -32,6 +35,12 @@ One row per day, in short; the details are in the sections of this file (the lin
 
 | Date | What changed |
 |---|---|
+| 25 Dec 2026 | Two scenarios: the module's Messages reach AgOpenWeb's day log (UDP 9991), as Tractor and as Implement, once each, and again when AgOpenWeb comes back. Rates written in Hz. |
+| 23 Dec 2026 | [The start direction test](#the-start-direction-test): the TM171 and the LSM6DSK320X feel the tractor's starts (accelerometer, gyro), the TM171 answers its settings and sends raw data. 12 scenarios. |
+| 22 Dec 2026 | [The wheel IMU as the WAS](#the-wheel-imu-as-the-was): every right set-up (`--all-setups`), 16 mistakes, its failures. [A tractor's own steering](#a-tractor-steered-through-its-own-can-bus). `careful-can-record`. 3 "not told" left (were 19). The tractor can reverse. 169 scenarios. |
+| 21 Dec 2026 | The roll check (`careful-roll-check`, `roll-check-box-tipped`, ...). A Keya with no WAS: `careful-keya-no-was-zero`, `keya-no-was-power-blip`, `keya-no-was-invert-was`; the CAN tab: `careful-can-monitor` ([The users](#the-users), [The bench](#the-bench)). 103 scenarios. |
+| 19 Dec 2026 | `wheel-imu-other-imu`: the wheel IMU node restarts with the board's chip instead of its TM171; the page says which and all is learned again ([The users](#the-users)). 96 scenarios, about 1875 checks. |
+| 18 Dec 2026 | The wheel IMU node on the CAN bus (6 scenarios, `careful-wheel-imu` and `wheel-imu-*`) and the LSM6DSK320X board on I2C (4, `*lsm6dsk320x*`) ([The bench](#the-bench), [The users](#the-users)). 95 scenarios, about 1870 checks. |
 | 13 Dec 2026 | `careful-receiver-bridge`, `careful-receiver-bridge-gps2`: u-center's bytes to the receiver over TCP; RFC 2217 against pyserial; the training pause; an enabled Keya at speed 0 steers ([The bench](#the-bench), [The users](#the-users)). 85 scenarios, about 1696 checks. |
 | 12 Dec 2026 | `careful-radio-shared`, `careful-radio-to-implement`: the radio's corrections shared on the network for the seed drill's GPS; a pretend XBee radio ([The bench](#the-bench), [The users](#the-users)). 83 scenarios, about 1550 checks. |
 | 8 Dec 2026 | `careful-led-mode`: the board LEDs' AiO 26 and old meanings, read on their pins, kept through a restart, back with Restore defaults ([The users](#the-users)). |
@@ -53,6 +62,7 @@ sudo apt install g++-multilib                  # once
 Tests/Teensy_AiO/run.sh                        # build everything and run every scenario
 Tests/Teensy_AiO/run.sh --only was --kit um982-keya    # some of them
 Tests/Teensy_AiO/run.sh --list                 # what there is
+SANITIZE=0 Tests/Teensy_AiO/run.sh --all-setups    # the wheel IMU on all 2592 right set-ups (about 7 minutes)
 ```
 
 What you get:
@@ -112,21 +122,35 @@ Each scenario runs in its own process: a crash, or a memory error the sanitizer 
 **The receiver.**
 
 - A UM982 (GGA, VTG, HPR at 10 Hz) or an F9P (GGA, VTG), bytes at the baud rate it is set to.
+- The HPR's second field is the tractor's roll (antennas side by side), or a steady 0.3 deg pitch (antennas one behind the other).
 - The wrong baud gives garbage; the receiver follows a baud change the module sends it.
 
-**The IMU.** A TM171 (Serial5) or a BNO085 in RVC mode; it can freeze.
+**The IMU.** A TM171 (Serial5) or a BNO085 in RVC mode; it can freeze, or tip with the AiO box (its roll a set amount off the tractor's). In the scenarios that fit one, an ST LSM6DSK320X
+on I2C (0x6A, the `AiO_Micro45_IMU` board): WHO_AM_I, the bank switch, the software reset, the rates and the fusion with its
+quaternion in half-precision floats, from the tractor's roll and heading; it can lose its contact or its settings.
+Both have an accelerometer and a gyro (`World::imuPhysics`): what they feel as the tractor speeds up, slows down and turns, on a
+slope (`tractor.pitchDeg`), its nose lifting as it pulls away (`squatDegPerMps2`), the engine's shake; the box can be turned round
+or the accelerometer read with the other sign. The TM171 answers its settings when its RX is wired (`imu.answers`): it keeps a
+write in its RAM, and in its flash only when asked (bit 18), takes its flash settings back at a power-up, and sends its raw data
+(object 41) while switch bit 6 is on; the LSM6DSK320X's output registers.
 
-**The Keya.** Its heartbeat every 20 ms on CAN, the enable / speed commands, its own 0.5 s stop when the commands stop (assumed), faults. Enabled, it counts as steering even at speed 0 (the tractor on its line), as an IBT2 with its enable on.
+**The Keya.** Its heartbeat every 20 ms on CAN, the enable / speed commands, its own 0.5 s stop when the commands stop (assumed), faults. Its position counts from where it got its power: after its power was off it starts again from 0. Enabled, it counts as steering even at speed 0 (the tractor on its line), as an IBT2 with its enable on.
+
+**The wheel IMU node** (only in the scenarios that fit one; `Firmware/WheelImu_Node`): on the CAN bus beside the Keya,
+its yaw every 10 ms (id 0x300: the tractor's heading plus the wheel angle plus 7.5 deg of crooked mounting, with a
+little noise), its health at 1 Hz (0x301). It sends a TM171's yaw (byte 7 = 0) or the board's chip's (1). It can lose
+its cable, its IMU can go silent, it can be fitted upside down (its yaw the other way), on its side, on the frame, or come loose, and drift. The tractor is given the module's default wheelbase (3.20 m: the bench's
+AgOpenWeb sends no PGN 247), so the GPS angle the firmware learns from is the tractor's own.
 
 **A logger on the tablet.** What the module sends to UDP 9990 (implement mode), with the address it went to.
 
 **AgOpenWeb.**
 
-- A hello every second, PGN 254 ten times a second with the angle from a pure-pursuit guidance to the line.
+- A hello at 1 Hz, PGN 254 at 10 Hz with the angle from a pure-pursuit guidance to the line.
 - Its steer settings (252, 251) and on request 201, 202.
 - What the module sends reaches it only when the network lets it through (the same subnet, or to everyone).
 - It reads the NMEA and checks each checksum, and keeps the PGN 221 texts (its screen).
-- At 100 packets a second it holds the unchanged ones back for 30 ms after its AutoSteer button changed, as AgOpenWeb does (the firmware reads the change every 25 ms).
+- With packets at 100 Hz it holds the unchanged ones back for 30 ms after its AutoSteer button changed, as AgOpenWeb does (the firmware reads the change every 25 ms).
 
 **The XBee radio** on Serial3, at 115200 baud (only in the scenarios that use one): a base's corrections, RTCM 3 messages
 the scenario builds with their checksum. What the module puts on the cable for UDP 2233 is kept, as a seed drill's module
@@ -178,7 +202,7 @@ for the receiver, and pyserial's `rfc2217://` client (the one its docs and the C
 - `careful-machine-on-xiao-wifi`: a sprayer on the XIAO's WiFi in the Machine tab, PGN 152.
 - `careful-implement-gps`: a spare module set as the seed drill's GPS (Module role: Implement) and restarted.
   - AgOpenWeb asks it to steer: it never does, and sends nothing to UDP 9999 (no GPS, no hello reply, no scan reply).
-  - Its sentences go to UDP 9990, 10 a second, to the tablet; to x.x.x.255 while the tablet is off. IP .130, `aio-implement`.
+  - Its sentences go to UDP 9990 at 10 Hz, to the tablet; to x.x.x.255 while the tablet is off. IP .130, `aio-implement`.
   - Its Messages since that restart say nothing about steering, a Keya search or sending to the program: the ports line and the link line name UDP 9990, and a Keya on its CAN bus is "heard, not used".
   - That Keya reports a fault: nothing about it, no "autosteer off". Restore defaults after another client changed the steering settings: nothing about the WAS check, the simulator mode or the steering.
   - Its WORK input (the bench's work switch, pin 34) goes at the end of each sentence, `W0` open and `W1` closed to ground, and the page counts its changes.
@@ -197,7 +221,7 @@ for the receiver, and pyserial's `rfc2217://` client (the one its docs and the C
   - A new module has the AiO 26 meanings: PWR/ETH green with AgOpenWeb talking, GPS green with RTK fixed, STEER red and green in turn (orange) while ready.
   - The old ones, chosen on the page, apply at once: STEER steady red when off and green when steering, GPS green with two antennas or red with the IMU's heading, blinking red with neither, PWR/ETH green with AgOpenWeb closed.
   - Kept in their own record at EEPROM 256 through a restart (a `[boot]` line says so); `ledMode=2` refused; Restore defaults puts the AiO 26 ones back.
-- `careful-radio-shared`: a radio base on the tractor's XBee, a second of messages every second (1005, MSM4 of four
+- `careful-radio-shared`: a radio base on the tractor's XBee, a burst of messages at 1 Hz (1005, MSM4 of four
   constellations, 1230), with bytes that are not RTCM, one message damaged on the radio and a false start with a long
   length behind it.
   - Every whole message also goes on the network, once and as it came, one datagram each, to x.x.x.255:2233 from port
@@ -244,6 +268,28 @@ for the receiver, and pyserial's `rfc2217://` client (the one its docs and the C
   - Stop restarts the Teensy: no bridge, the ports closed, the GPS to the program and autosteer as before.
 - `careful-receiver-bridge-gps2`: not in the first seconds after start-up, then on the GPS2 port at 38400 (the bytes go there), the page's speed changed while it is
   on (the PC's 900 bytes sent before it still leave at 38400), an odd speed refused, and a PC that says nothing for 15 min: the Teensy restarts by itself.
+- `careful-wheel-imu`: a wheel IMU node on the CAN bus (test only). The driver drives a U-turn, a straight pass, gentle
+  curves of 8 deg both ways and a U-turn back: it learns which way the node turns, its zero, each side's scale; ready
+  after the U-turn and 20 s straight; within 0.5 deg straight and 1 deg in the curves; the page's CSV (`/api/wimu`, in
+  pieces) within 1 deg of the WAS on every steady row (0.15 deg found). Then AgOpenWeb steers on its line as before,
+  and with the wheel IMU made wrong (its gyro drifting) the wheels still go where AgOpenWeb asks: the WAS steers.
+  Without a tractor IMU (the Keya kit) it waits for one and gives no angle.
+- `careful-wheel-imu-as-was`: [the wheel IMU as the WAS](#the-wheel-imu-as-the-was) on the four kits: blocked at first, a U-turn and a straight stretch, onto the line,
+  curves of 8 and 25 deg, a sharp turn on soft ground, the choice kept through a restart, a damaged record read as the WAS.
+- `careful-lsm6dsk320x`: the LSM6DSK320X board in the BNO085 slot: found on I2C 0x6A, reset once, accelerometer, gyro and
+  fusion on with SFLP_ODR's other bits kept, left on the main bank; the page says LSM6DSK320X, its roll is the tractor's
+  within 0.15 deg, no restarts; it steers with it.
+- `careful-roll-check`: driving straight over side slopes (roll +-3 deg over 40 s), the roll check learns which way the IMU counts and the normal
+  difference, saves it (EEPROM 264), checks at once after a restart; Learn again on the page wipes it, and it is still learning after the next restart.
+- `careful-roll-check-lengthwise`: the two antennas one behind the other and the AiO box tipped 4 deg: it never learns and never warns.
+- `careful-keya-no-was-zero`: a Keya with no WAS, powered with the wheels 6 deg to the left: autosteer blocked (the Keya never enabled) and the screen says to
+  drive straight; at 3 km/h it is still driving its 5 m after 3 s and finds the zero after 5 m (6 s), the angle sent is the wheels' within 0.6 deg, it
+  steers onto the line; the page's button is refused while steering and sets the zero standing.
+- `careful-can-monitor`: the CAN tab with the Keya and a pretend Case IH steering controller (0x0CACAA08, 50 Hz): both listed at about 50 Hz,
+  the controller's changing byte marked, the status's short form; Clear empties the table; the steering goes on.
+- `careful-can-record`: the CAN tab's recording, asked for as the page does while the Keya steers and a pretend tractor sends frames at 700 Hz: every
+  frame once, in order, with its time, kind and length; a frame the CAN chip lost is counted once (FlexCAN's overrun flag); asked for too late, or after a
+  restart, the answer says from which frame on it has them.
 - `careful-first-seconds`: the loop rate the Status tab shows over the module's first seconds is a real one (its first 5 s window starts with the first loop, not at power-on).
 
 **Never set up**
@@ -263,12 +309,15 @@ for the receiver, and pyserial's `rfc2217://` client (the one its docs and the C
 - `wifi-bridge-subnet`: a subnet and a scan sent over the XIAO's WiFi; not done, said in Messages.
 - `implement-on-tractor-module`: Implement chosen on the tractor's own module: it never steers, AgOpenWeb gets no GPS; put back, it steers.
 - `page-through-xiao-firmware`: update and going back refused there, a restart.
+- `keya-no-was-invert-was`: a Keya with no WAS and Invert WAS ticked: the zero is not learned driving, the screen says to set it on the web page; the button does.
 
 **Wrong wiring**
 
 - `gps-on-gps2-port`, `gps-wrong-baud`, `imu-other-baud`.
 - `was-not-connected`, `was-signal-to-ground`, `was-3wire-differential`.
 - `keya-can-unplugged`, `keya-powered-late`, `tablet-other-subnet`.
+- `wheel-imu-upside-down`: the node fitted the other way up: it says so and its angle is right all the same.
+- `lsm6dsk320x-sj1-on-rvc`: the LSM6DSK320X board on an AiO still set up for a TM171: no IMU, and it says to put SJ1 on I2C-SDA0 and bridge SLC.
 - `keya-no-was-powered-late`: a Keya as the wheel angle (no WAS, Differential) powered 10 s after the module: found, it steers, and the fault the open WAS input gave until then is over (no WAS on the page, the program's screen or the "Autosteer OFF" lines).
 
 **Failures in the field**
@@ -277,10 +326,29 @@ for the receiver, and pyserial's `rfc2217://` client (the one its docs and the C
   - `was-unplugged-spike`: the plug passes 4.95 V for 50 ms before the open input settles at 3.93 V: the jump is still seen, autosteer off within 0.3 s (0.6 s before, by *wheels that do not follow*).
   - `was-unplugged-reengage`: the driver engages twice with the plug still out after the 3 s block (each time only a test push of 0.7 s, a few degrees), then once more with the speed below the module's minimum in the middle (the test pauses, 0.7 s of push in all), then puts the plug back: standing still no push, driving the wheels follow the test push and autosteer steers on.
 - The Keya: `keya-lost`, `keya-fault`, `keya-lost-was-back` (the Keya still silent when the WAS is back: the screen says the Keya).
+  - `keya-no-was-power-blip`: a Keya with no WAS loses its power for 1 s while steering and the driver turns the wheel 5 deg meanwhile: the zero is
+    forgotten, autosteer stays blocked and the screen says to drive straight; found again, the angle right.
+- The wheel IMU as the WAS: `wheel-imu-was-unplugged` (off within 0.35 s; known again after a straight stretch, it waits for the steer switch), `wheel-imu-was-tractor-imu-dies` (0.45 s),
+  `wheel-imu-was-frozen` (the tractor's IMU repeats itself in a curve: off after 3 s), `wheel-imu-was-loose` (off its bracket: off after 0.9 s, the wheels at 14 deg),
+  `wheel-imu-was-no-fix` (no position for 6 s in a curve, the speed empty: the angle stays right; it was 20 deg out before the firmware asked for a position).
+- The wheel IMU node as a test beside the WAS:
+  - `wheel-imu-unplugged`: its CAN cable off while AgOpenWeb steers: lost on the page and in the Messages, the steering goes on; the wheels
+    turned meanwhile, so back on the bus it learns its zero again before its angle counts, then right within 0.5 deg.
+  - `wheel-imu-tm171-silent`: its TM171 silent (the node's valid bit off): said, no angle; sending again, the zero learned again first.
+    Also the tractor's IMU silent for 1 s, and its direction changed on the page: learned again.
+  - `wheel-imu-millis-wrap`: learns through the 49.7-day `millis()` wrap; its CSV rows in order, the time counting up.
+  - `wheel-imu-silent-first-turn`: its TM171 silent through the first U-turn: that turn teaches no direction; the next one does, right.
+  - `wheel-imu-other-imu`: the node restarts with the board's chip (its TM171 unplugged), fitted the other way up: the page says the
+    chip, the TM171's direction, scales and drift are dropped, a U-turn and a straight pass teach them again, right within 0.5 deg.
 - The firmware and power: `firmware-hangs`, `firmware-crash`, `crash-outputs-off`, `power-dip`, `millis-wrap`.
   - `power-cut-role-save`: a module set as an implement's GPS, Tractor chosen on its page and the power gone while the role is written (after 1, half and all but one of its bytes): it starts as the implement's GPS each time, never as a second tractor GPS; a save not cut short is taken.
+- The LSM6DSK320X board:
+  - `lsm6dsk320x-unplugged`: parked, its contact lost: after 3 s a restart try that says NO ANSWER; pushed back in, the next try (10 s on) sets it up and the roll is back; its power dips (settings gone, zeros): set up again, the roll right.
+  - `lsm6dsk320x-lost-steering`: its contact lost while autosteer steers: no restart try (it would hold the loop), autosteer goes on.
 - Driving: `too-fast`, `gps-lost`, `rtk-lost`, `imu-frozen`.
   - `imu-still-parked`: the program closed at 8 km/h, the tractor parked, the IMU still: not "frozen"; frozen again once it drives.
+  - `roll-check-box-tipped`: the AiO box tips 4 deg after the roll check learned: the warning on AgOpenWeb's screen (90 s), the page and the Messages;
+    the roll sent is not changed; put back, "Roll check OK again" (130 s).
   - `closed-while-driving`: the same, on the page: not "moving", no old speed or line, a TM171 calibration is taken.
   - `encoder-kickout`: a steering wheel encoder turned by hand, a pulse every 10 ms: one pulse counts every 25 ms whatever the steering loop does, and autosteer is off within 185 ms at a count of 5.
 - The network: `packet-loss`, `short-settings-packet`, `udp-garbage`, `ntrip-flood`.
@@ -288,9 +356,80 @@ for the receiver, and pyserial's `rfc2217://` client (the one its docs and the C
 - Updates: `update-while-steering`, `update-bad-files`, `update-and-back` (with the program sending all along: its packets must not pile up at the module while the file comes in).
 - The WiFi bridge:
   - `wifi-bridge-xiao-stops`: the XIAO stops while it carries the steering, then comes back.
-  - `wifi-bridge-tablet-leaves`: 100 steering packets a second, nothing on the cable meanwhile, then the tablet out of range.
-  - `wifi-bridge-engage-glued`: 100 steering packets a second, each press of the AutoSteer button glued to the next packet (a WiFi hop that held it back): the module follows 10 presses on and 10 off.
+  - `wifi-bridge-tablet-leaves`: steering packets at 100 Hz, nothing on the cable meanwhile, then the tablet out of range.
+  - `wifi-bridge-engage-glued`: steering packets at 100 Hz, each press of the AutoSteer button glued to the next packet (a WiFi hop that held it back): the module follows 10 presses on and 10 off.
   - `page-through-xiao-phone-leaves`.
+
+### The wheel IMU as the WAS
+
+`harness/user_wheel_imu.cpp`: the firmware README's [Steering by it](../../Firmware/v4.5_AiO_WEB/README.md#steering-by-it).
+
+**The careful user** (`wheel-imu-setups-*`) takes a module with the factory settings and makes the one choice on its page. The
+set-ups are every combination of:
+
+| | |
+|---|---|
+| Receiver | UM982 with two antennas, UM982 with one, F9P |
+| Drive | Cytron, IBT2, Danfoss, Keya |
+| Tractor's IMU | TM171, BNO085, LSM6DSK320X |
+| Engaged by | the screen, a switch, a button |
+| Wheel IMU | a TM171, the board's chip, a BNO085 |
+| Node fitted | upright, upside down |
+| WAS | none, still fitted |
+| Steering loop | 40, 100 Hz |
+
+That is 2592. Each run takes about 20 of them, in which every two choices meet at least once; `--all-setups` takes them all, and the
+"Teensy harness" check on GitHub does so in a job of its own. The program, its WAS settings, how crooked the node sits, its drift,
+the speed (4 to 12 km/h) and how sharp the turn is (15 to 34 deg) change from one to the next.
+
+In each: the module finds the receiver, the IMU and the node by itself; AutoSteer before the drive does nothing and the screen says
+what to drive; after **one turn of 90 deg and a straight stretch** it is ready; the wheels go within 1.5 deg of the angle asked,
+both ways; no warning that does not belong; the node's plug out, off within 0.35 s.
+
+**The careless user** (`wimu-*`) makes one mistake. The module must never steer by an angle that is not the wheels', and must say
+what is wrong on the program's screen and on its page:
+
+- fitted wrong: the CAN wires swapped, on the frame instead of the knuckle, standing on its side, the two IMUs swapped, no IMU on the
+  tractor, the two antenna cables swapped;
+- set wrong: the yaw direction by hand, half the wheelbase, the motor's direction, the motor's driver, the module's role, values that
+  mean nothing;
+- used wrong: the choice forgotten, "Zero WAS" pressed in a curve, AutoSteer pressed standing, creeping, or without a GPS fix, the
+  steer switch left on;
+- one antenna, backing out of the shed before driving off: straight, in a curve, and with the two IMUs swapped as well (never steers).
+
+**Two more careful drives**: `wimu-long-road-first` (a long straight road before the first turn: no false fault) and
+`wimu-backs-up-in-the-field` (one antenna, 70 m in reverse along a pass, then on: it goes on steering).
+
+What it found before the firmware had its checks of the fitting: on the frame, with the IMUs swapped or with the yaw direction wrong,
+the wheels went 14 to 24 deg out before autosteer went off; "Zero WAS" pressed in a curve turned the wheels 5 deg at once. Now they do
+not move. The tractor of the bench could not reverse until 22 Dec 2026; the first time it did, with one antenna, the wheel IMU never
+got ready until a restart. And on a long straight road the BNO085's tremor added up to "fit it lying flat".
+
+### A tractor steered through its own CAN bus
+
+`harness/user_tractor_can.cpp`: the firmware README's [A tractor's own steering](../../Firmware/v4.5_AiO_WEB/README.md#a-tractors-own-steering).
+The bench's pretend tractor (`CanTractor`, `bench.h`) has the steering controller of each brand: it takes only its own brand's
+commands, with the bytes the AgOpenGPS CANBUS firmware sends, turns the wheels to the curve commanded, sends back the curve they are at
+and whether it is ready, and has a steer button. It lets go when no command comes. No real tractor has been recorded for it.
+
+**The careful user**: `tractor-can-claas`, `-valtra`, `-case`, `-fendt`, `-jcb`, `-lindner`, `-cat-late`, `-cat-early`: nothing on the bus until the
+brand is chosen, 25 commands a second after that, "do not steer" until autosteer is on; engages without a jump, the wheels go where
+the program asks, the tractor's button turns it on and off, the choice stays through a restart, and set back to none nothing more is sent.
+Also `tractor-can-cat-reverse` and `tractor-can-fendt-standing`.
+
+**The careless user** and **the field** (`tractor-can-*`): another brand chosen, the wires swapped, the tractor's switch off, a motor's settings
+left in the program, the button with the Steer Switch on None, a Keya on the same bus, a tractor with a valve, the brand changed while it steers,
+the wheel IMU chosen too, an implement's module, a second guidance system on the bus; wheels that stand still, the tablet silent, a Keya that gets its
+power later, a bus full of other messages, a Claas that sends its button's message all the time. The module must not steer by any of them, and must say why.
+
+### The start direction test
+
+`harness/user_start_dir.cpp`: the firmware README's [Start direction test](../../Firmware/v4.5_AiO_WEB/README.md#start-direction-test).
+Six starts from standstill: soft (0.2 m/s2) and brisk (1.3 m/s2), forward and in reverse, up and down a 6 deg slope. The rule: **never
+the wrong way** (a start counted the other way round from the rest); "can't tell" is allowed, but told. With a TM171 (two antennas,
+one antenna), with the LSM6DSK320X, the box turned round, the accelerometer's other sign, a tractor that squats a lot, the engine
+revved standing, the TM171's RX not wired, switched on while autosteer steers (nothing written until it is off), a TM171 that slows its
+roll-pitch-yaw with the raw output on (let go), and its power cut (on again, never in its flash).
 
 ## The checks
 
@@ -330,12 +469,13 @@ The first run (21 Nov 2026) found five things in the firmware, listed in `known-
 5. **Min To Move above the Max Limit lets the PWM go above the Max Limit.**
    - Fixed 22 Nov 2026: the PWM stays at the Max Limit, said in the messages.
 
-And 25 "not told" (23 after the fixes of 22 Nov 2026). For example:
+And 25 "not told" (23 after the fixes of 22 Nov 2026). Since 22 Dec 2026, 3 are left:
 
-- the wheels turning the other way (Invert WAS or Motor direction) is reported as "did not follow";
-- counts per degree 0 as an angle of millions of degrees;
-- a current sensor ticked but not fitted stops autosteer with no message;
-- a restart after a power dip is not shown on AgOpenWeb's screen.
+- a restart after a power dip is not shown on AgOpenWeb's screen (two kits);
+- AgOpenGPS used with the output set to AgOpenWeb.
+
+Said with their cause since then: the wheels going the other way (Invert WAS or Motor direction), the wheels not moving (motor
+driver), a current sensor ticked but not fitted, the receiver plugged into the GPS2 port.
 
 ## Adding a scenario
 

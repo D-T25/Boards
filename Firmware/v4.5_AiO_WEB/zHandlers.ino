@@ -112,7 +112,7 @@
 #define GGA_SPEED_WINDOW      10     // epochs (1 s at 10 Hz) over which the speed fallback measures distance
 #define GGA_SPEED_MIN_KNOTS   0.4f   // below this the position-derived speed is 0 (position noise at standstill)
 
-#define FUSION_DEBUG          0      // 1 = [fusion] line once per second on USB serial (bench). 0 on the tractor.
+#define FUSION_DEBUG          0      // 1 = [fusion] line at 1 Hz on USB serial (bench). 0 on the tractor.
 #define RAW_NMEA_DEBUG        0      // 1 = print every GGA / VTG / HPR line as the receiver sends it, prefixed "[raw]"
 #define SEND_TO_USB           0      // 1 = also print every line sent to AgOpenWeb on USB. 0 on the tractor.
 /************************************************************/
@@ -668,6 +668,28 @@ static bool hprQfOk(int qf)
     return qf == 4 || (qf == 5 && cfg.hprAcceptFloat && dualSrc != 'F');
 }
 
+// AiO_WEB: one antenna: the first alignment to the GPS course takes the first movement for forward. A tractor that
+// backs out of the shed first then "reverses" for the rest of the day (workingDir -1), and nothing that learns only
+// driving forward ever does: the wheel IMU's angle, the zero of a Keya without a WAS. So DIR_TURN_M in a row "in reverse"
+// above DIR_TURN_KMH, farther than anyone backs up, turn the direction round, never while autosteer steers. Only the
+// module's own direction: the heading it sends is left alone (the program finds forward by itself).
+#define DIR_TURN_M    50.0f
+#define DIR_TURN_KMH  5.0f
+static bool  dirTurned = false;                        // workingDir: the aligned IMU heading points backwards
+static float dirBackM  = 0;                            // metres "in reverse" since the last ones forward
+
+FLASHMEM static void dirCheck(float dt)
+{
+    if (epochDual) { dirTurned = false; dirBackM = 0; return; }    // two antennas: the heading is known
+    if (workingDir > 0) { if (lastSpeedKmh > 2.0f) dirBackM = 0; return; }
+    if (lastSpeedKmh >= DIR_TURN_KMH) dirBackM += lastSpeedKmh / 3.6f * dt;
+    if (dirBackM < (wimuFitted() ? 2 : 1) * DIR_TURN_M || watchdogTimer < WATCHDOG_THRESHOLD) return;   // (the wheel IMU
+    dirBackM  = 0;                                                 // steers already: twice as far before its angle is lost)
+    dirTurned = !dirTurned;
+    wimuDirTurned();
+    StatusLog.line(PSTR("[status] Driven far \"in reverse\": the tractor backed up first after the start (one antenna). Forward and reverse turned round"));
+}
+
 // AiO_WEB: wheel angle from the turn rate of the heading and the speed (as in the AiO firmware, for the
 // Keya without a WAS, Autosteer.ino): rate = change of the dual heading (or the aligned IMU heading)
 // between epochs; reverse when the GPS track is more than 120 deg from it
@@ -683,7 +705,11 @@ static void wheelAngleFromHeading(uint32_t now, const char* track)
     if (have && now - msPrev > 20 && now - msPrev < 1000)
     {
         headingRateDps = wrap180(h - hPrev) * 1000.0f / (float)(now - msPrev);
-        if (track[0] != '\0' && lastSpeedKmh > 0.5f) workingDir = fabsf(wrap180(atof(track) - h)) > 120.0f ? -1 : 1;
+        if (track[0] != '\0' && lastSpeedKmh > 0.5f)
+        {
+            workingDir = fabsf(wrap180(atof(track) - h + (dirTurned ? 180.0f : 0.0f))) > 120.0f ? -1 : 1;
+            dirCheck((now - msPrev) / 1000.0f);
+        }
         if (lastSpeedKmh > 1.0f)
         {
             const float ms = lastSpeedKmh / 3.6f;
@@ -936,6 +962,7 @@ static void courseCorrect(float tmRaw)
         {
             yawOffset    = wrap180(course - tmYaw);
             offsetSeeded = true;
+            dirTurned    = false;                          // forward assumed (dirCheck)
             offsetFrom   = 'C';
             courseState  = 'F';
             seedLastMs   = 0;
@@ -955,6 +982,7 @@ static void courseCorrect(float tmRaw)
         if (++courseBadRun >= COURSE_RESEED_EPOCHS)
         {
             yawOffset    = wrap180(course - tmYaw);        // forward assumed
+            dirTurned    = false;
             offsetFrom   = 'C';
             courseBadRun = 0;
             courseReseedCount++;
@@ -1149,6 +1177,9 @@ void gnssProcess()
     }
     haveClassicHdg = true;
     wheelAngleFromHeading(now, track);
+    keyaZeroEpoch(now);                                // a Keya without a WAS: its wheel zero (zKeyaZero.ino)
+    rollCheckEpoch(now, r);                            // the IMU's roll against the antennas' (zRollCheck.ino)
+    startDirEpoch(now);                                // forward or reverse at a start, from the accelerometer (zStartDir.ino)
 
 
     // ---- out to AgOpenWeb / AgOpenGPS

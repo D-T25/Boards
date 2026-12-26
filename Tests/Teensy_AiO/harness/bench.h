@@ -23,11 +23,11 @@
 namespace bench
 {
 enum class Gnss { None, UM982, F9P };
-enum class Imu { None, TM171, BnoRvc };
-enum class Act { Cytron, IBT2, Danfoss, Keya };
+enum class Imu { None, TM171, BnoRvc, Lsm };   // Lsm: ST LSM6DSK320X on I2C (board AiO_Micro45_IMU in the BNO085 slot)
+enum class Act { Cytron, IBT2, Danfoss, Keya, Can };           // Can: the tractor's own steering, on its CAN bus (CanTractor)
 
 // An installation: what is fitted to the AiO board and how AgOpenWeb is set up for it when all is right
-enum class Kit { PumaCytron, F9pIbt2, Um982Keya, F9pDanfoss };
+enum class Kit { PumaCytron, F9pIbt2, Um982Keya, F9pDanfoss, Own };   // Own: the scenario makes its own (World(KitInfo))
 struct KitInfo
 {
     Kit         id;
@@ -94,7 +94,7 @@ public:
     std::string  log;               // everything the firmware wrote on the USB serial (its [boot] / [status] lines)
     std::vector<std::string> bootReasons;
     uint64_t     loopMaxUs = 0;     // the longest loop() call since resetLoopMax()
-    uint64_t     loopCostUs = 200;  // the time one pass of loop() takes at least (the real Teensy: 5000 passes a second)
+    uint64_t     loopCostUs = 200;  // the time one pass of loop() takes at least (the real Teensy: passes at 5000 Hz)
     bool         hung = false;      // the firmware stopped (a scenario: hang()): no loop() runs, the clock goes on
 
     void powerOn();
@@ -134,16 +134,41 @@ struct Ads1115 : fake::I2cChip
     void tick();
 };
 
+// ST LSM6DSK320X on Wire (0x6A): the AiO_Micro45_IMU board in the BNO085 slot. Its registers as far as the firmware
+// uses them: WHO_AM_I, the bank switch and software reset (FUNC_CFG_ACCESS), the rates, the sensor fusion (SFLP) on
+// the embedded bank with its quaternion in half-precision floats, from the world's roll and heading.
+struct Lsm6dsk320x : fake::I2cChip
+{
+    uint8_t  main[128] = {}, emb[128] = {};
+    uint8_t  pointer = 0;
+    uint32_t resets = 0;                // software power-on resets the firmware asked for
+    bool     reservedBitsKept = true;   // SFLP_ODR's other bits kept their power-up value (the firmware reads before it writes)
+    bool     powered = false;
+    Lsm6dsk320x() { powerUp(); }
+    void powerUp();                     // every register as at power-up (its 3.3 V back, or the software reset)
+    bool fusing() const;                // accelerometer, gyro and the game rotation vector on
+    void setAttitude(float rollDeg, float pitchDeg, float headingDeg);   // what its fusion gives (heading clockwise)
+    void setOutputs(const float* raw);  // gyro x y z, then accelerometer x y z, in its counts (OUTX_L_G 0x22 on)
+    void write(const uint8_t* d, size_t n) override;
+    size_t read(uint8_t* d, size_t n) override;
+private:
+    bool emBank() const { return main[0x01] & 0x80; }
+    void put(uint8_t r, uint8_t v);
+};
+
 // The tractor and its steering
 struct Tractor
 {
     float x = 0, y = -20, headingDeg = 0;   // metres east / north of the field's origin, degrees from north
-    float kmh = 0;                          // ground speed (the scenario sets it)
+    float kmh = 0;                          // ground speed (the scenario sets it; under 0 = in reverse)
     float wheelDeg = 0;                     // front wheel angle, + = right
     float lockDeg = 40;                     // the wheels stop at +-lockDeg
     float wheelbase = 3.0f;
+    float turnScale = 1.0f;                 // soft ground: the front wheels slide and it turns this part of what they say
     float rollDeg = 0;
     float maxRateDps = 30;                  // the steering's top speed, degrees a second
+    float pitchDeg = 0;                     // the ground's slope along the tractor: + = nose up
+    float squatDegPerMps2 = 0.5f;           // its nose comes up this much (deg) for each m/s2 it speeds up (the rear tyres squat)
     float rightRateScale = 1.0f;            // the wheels turn this much faster to the right at the same output (a single-rod
                                             // cylinder: its rod side fills with less oil); under 1 = slower
     int   deadPwm = 20;                     // PWM under this does not move the wheels (valve / motor)
@@ -176,6 +201,9 @@ struct Receiver
     char     fix = '4';                 // GGA quality: '4' RTK fixed, '5' float, '1' GPS, '0' none
     int      sats = 32;
     bool     hpr = true;                // UM982: the dual-antenna heading (HPR)
+    bool     antennasLengthwise = false;  // the two antennas one behind the other: HPR's second field is the tractor's
+                                          // pitch (here 0.3 deg), not its roll
+    bool     antennasSwapped = false;   // the two antenna cables the wrong way round: HPR's heading points backwards
     int      rateHz = 10;
     bool     garbage = false;           // sends noise instead of NMEA
     std::deque<uint8_t> wire;           // bytes on their way at the baud rate
@@ -193,11 +221,34 @@ struct ImuDev
     bool     on = true;
     uint32_t baud = 115200;
     bool     frozen = false;            // keeps sending the same values
+    bool     onWheel = false;           // the two IMUs swapped: this one is on the steered wheel's knuckle
+    float    rollOffsetDeg = 0;         // the AiO box (the IMU in it) tipped in the cab: its roll this much off the tractor's
     std::deque<uint8_t> wire;
     double   credit = 0;
     uint64_t lastMs = 0, lastStatusMs = 0;
     uint8_t  rvcIndex = 0;
     float    frozenRoll = 0, frozenYaw = 0;
+    // What the accelerometer and the gyro measure (the start direction test reads them: zStartDir.ino)
+    bool     turnedRound = false;       // the box fitted the other way round: its X axis points to the back
+    float    accSign = 1;               // +1 it reports the specific force (+1 g up standing still), -1 the other way
+    float    vibrationG = 0.005f;       // the engine's shake on the accelerometer (g, each sample)
+    float    accF[3] = { 0, 0, 1 };     // the specific force now, in its own axes (g), smoothed as its filter does
+    float    gyroR[3] = { 0, 0, 0 };    // its turn rates now (rad/s)
+    float    gyroSum[3] = { 0, 0, 0 };  // ... added up since the last raw frame (its output is the mean over the frame)
+    float    gyroSumS = 0;
+    float    aFwdF = 0;                 // the tractor's acceleration as the body feels it (smoothed: the tyres and the hitch)
+    float    pitchSmoothDeg = 0, pitchPrevDeg = 0, headingPrevDeg = 0, vPrev = 0;
+    uint64_t lastPhysMs = 0;
+    // The TM171 talking back (its RXD wired to the Teensy TX5): off by definition, as the harness's TM171 never answered
+    bool     answers = false;
+    uint8_t  setRam[20] = {};           // its Setting object in use (switches, baud, gains, inhibit, rate)...
+    uint8_t  setFlash[20] = { 0x3B, 0xA8, 0x18, 0x00, 0, 0, 0x80, 0x04, 0, 0, 0x5E, 0x01, 0x64, 0x00, 0x0A, 0x00, 0, 0, 0x19, 0x00 };
+                                        // ...and in its flash: a real TM171 set up for AgOpenGPS (24 Oct 2026), raw data output off
+    bool     tmPowered = false;
+    bool     rawHalvesRpy = false;      // with the raw data output on it sends the roll-pitch-yaw half as often (not known)
+    std::vector<uint8_t> heard;         // what the Teensy sent it, not a whole frame yet
+    uint32_t requests = 0, writes = 0, writesSaved = 0, rawFrames = 0;
+    uint64_t lastRawMs = 0, skipRpy = 0;
 };
 
 struct Keya
@@ -210,10 +261,58 @@ struct Keya
     uint64_t lastCmdMs = 0;             // its own safety: no command for cmdTimeoutMs = it stops
     uint32_t cmdTimeoutMs = 500;        // (assumed; the Keya's own value is not documented)
     uint16_t faults = 0;                // byte 6 << 8 | byte 7 of its heartbeat
-    float    motorDeg = 0;              // its position (degrees of the steering wheel)
+    float    motorDeg = 0;              // its position (degrees of the steering wheel), counted from where it got its power
+    bool     wasOff = false;            // its power was off: it counts from 0 again when it comes back
     float    amps = 0;
     uint64_t lastBeatMs = 0;
     uint32_t enables = 0, speedCmds = 0;
+};
+
+// The wheel IMU node (Firmware/WheelImu_Node): an IMU on the steered wheel's knuckle and a board that puts its yaw on
+// the CAN bus beside the Keya (id 0x300, 100 Hz: yaw and rate x 100, valid bit, counter, QoS) and its health at
+// 1 Hz (id 0x301). Its yaw is the tractor's heading plus the wheel angle, plus how crooked it sits, plus its drift.
+struct WheelImu
+{
+    bool     fitted = false;
+    bool     powered = true;            // its 12 V
+    bool     canWired = true;           // CAN H / L right and plugged in
+    bool     imuOk = true;              // its IMU sends (else the valid bit is off)
+    uint8_t  src = 0;                   // its IMU (byte 7): 0 a TM171, 1 the board's own chip, 2 a BNO085
+    bool     upsideDown = false;        // fitted the other way up: its yaw turns the other way from the tractor's IMU
+    bool     loose = false;             // off its bracket: it turns with the tractor, no longer with the wheels
+    float    looseDeg = 0;              // ...the wheel angle it kept (loose from the start: fitted on the tractor's frame)
+    bool     onItsSide = false;         // fitted standing on its side: its yaw axis lies flat and does not see turns
+    float    mountDeg = 7.5f;           // its yaw against the tractor's heading with the wheels straight
+    float    driftDps = 0;              // its gyro's drift, degrees a second
+    float    driftDeg = 0;
+    uint8_t  counter = 0;
+    uint64_t lastMs = 0, lastInfoMs = 0;
+    float    lastYaw = 0;
+    uint32_t sent = 0;
+};
+
+// A tractor sold ready for autosteer: its steering controller on the CAN bus (zTractorCan.ino). At 10 Hz it says the
+// curve its wheels are at and whether it is ready; it turns the wheels to the curve it is sent, while "steer" commands keep
+// coming. The messages are written here from the AgOpenGPS CANBUS firmware's, not taken from the module's own table.
+struct CanTractor
+{
+    enum Brand { None, Claas, Valtra, CaseNH, Fendt, Jcb, Lindner, CatLate, CatEarly };   // in the order of the page's list
+    int      brand = None;
+    bool     powered = true;            // its ignition
+    bool     canWired = true;           // CAN H / L right and plugged in
+    bool     switchOn = true;           // its autosteer switched on in the cab (off: not ready)
+    bool     stuck = false;             // it takes the commands and the wheels do not turn
+    bool     reverse = false;           // a Cat MT says it drives backwards
+    float    perDeg = 100;              // curve counts a degree (a Fendt: ten times as many)
+    float    dps = 25;                  // how fast it turns the wheels
+    bool     tripped = false;           // the driver turned the wheel: not ready until it is told "do not steer"
+    bool     steering = false;          // it turns the wheels for the module
+    float    cmdDeg = 0;                // the last curve it was sent
+    uint64_t lastSteerMs = 0, lastStatusMs = 0, buttonUntilMs = 0, lastButtonMs = 0;
+    uint32_t claims = 0, steerCmds = 0, idleCmds = 0, badCmds = 0;   // what it was sent (badCmds: not one of its messages)
+    uint8_t  claimedAs = 0;
+    std::string badFirst;
+    void press(uint64_t now) { buttonUntilMs = now + 300; }          // the cab's steer button, held 0.3 s
 };
 
 struct Switches
@@ -245,7 +344,7 @@ struct Program
     uint64_t  lastNmeaMs = 0;
     uint64_t  last254Ms = 0, lastHelloMs = 0;
     bool      lastEngageSent = false;   // AgOpenWeb holds an unchanged steering packet back for 30 ms after its AutoSteer
-    uint64_t  holdUntilMs = 0;          // button changed (the firmware reads the change every 25 ms; matters at 100 a second)
+    uint64_t  holdUntilMs = 0;          // button changed (the firmware reads the change every 25 ms; matters at 100 Hz)
     bool      gluedEngage = false;      // the packet with a changed button arrives glued to the next one (a WiFi hop that
                                         // held it back and let both go at once): the 30 ms gap above is gone
     uint32_t  dropEvery = 0;            // the network loses every Nth packet to the module (0 = none)
@@ -255,6 +354,7 @@ struct Program
     void send(const std::vector<uint8_t>& pkt, uint16_t port = 8888, IPAddress dst = IPAddress());
     void send252();
     void send251();
+    void send247(uint16_t wheelbaseCm);     // the vehicle's geometry (AgOpenWeb only): its wheelbase
     void sendSettings() { send252(); send251(); }
     void sendSubnet(uint8_t a, uint8_t b, uint8_t c);
     void scan();
@@ -321,9 +421,10 @@ struct Rule
 class World
 {
 public:
-    explicit World(Kit kit);
+    explicit World(Kit kit) : World(info(kit)) {}
+    explicit World(const KitInfo& own);     // an installation of the scenario's own
     ~World();
-    const KitInfo& ki;
+    const KitInfo ki;
     Aio      aio;
     Tractor  tractor;
     Was      was;
@@ -331,7 +432,11 @@ public:
     bool     adsFitted = true;
     Receiver rx;
     ImuDev   imu;
+    Lsm6dsk320x lsm;                    // on Wire at 0x6A when imu.kind is Imu::Lsm and imu.on (its SDA reaches the Teensy)
     Keya     keya;
+    WheelImu wimu;                      // on the CAN bus (not fitted unless a scenario says so)
+    CanTractor ct;                      // on the CAN bus (no brand unless a scenario says so)
+    uint32_t canSent = 0;               // frames the module put on the CAN bus
     Switches sw;
     Program  aow;
     Xiao     xiao;                      // on the GPS2 port (not fitted unless a scenario says so)
@@ -342,6 +447,8 @@ public:
     struct ImplHeard { uint64_t ms; IPAddress dst; std::string line; };
     std::vector<ImplHeard> to9990;
     uint32_t netTo9990 = 0;
+    // its Messages for AgOpenWeb's day log, on UDP 9991 (firmware README "The Messages in AgOpenWeb's day log")
+    std::vector<ImplHeard> to9991;
     // what the module put on the cable for UDP 2233: a tractor's module shares its radio's corrections there for an
     // implement's GPS (firmware README "Radio corrections for an implement's GPS")
     std::vector<fake::UdpPacket> to2233;
@@ -402,7 +509,11 @@ private:
     void tickSteering(uint64_t ms);
     void tickGnss(uint64_t ms);
     void tickImu(uint64_t ms);
+    void imuPhysics(uint64_t ms);       // what the IMU's accelerometer and gyro measure now (imu.accF, imu.gyroR)
+    void tm171Hears(const uint8_t* d, size_t n);   // bytes from the Teensy's TX5 (imu.answers)
     void tickKeya(uint64_t ms);
+    void tickWheelImu(uint64_t ms);
+    void tickCanTractor(uint64_t ms);
     void tickNetwork(uint64_t ms);
     void tickXiao(uint64_t ms);
     void xiaoHears(const uint8_t* b, size_t n, uint64_t ms);

@@ -18,6 +18,7 @@ SCENARIO(User::WrongWiring, "gps-on-gps2-port", "The receiver plugged into the G
     must("no-crash", w.aio.boots == 1, "Keeps running", fmt("%u starts", w.aio.boots));
     tell("says-port", w.aio.logHas("GPS2 port: a GNSS receiver") || w.aio.logHas("wrong port") || w.aio.logHas("GPS2 port: NMEA"),
          "Says the receiver is on the GPS2 port, not the GPS port", w.aio.logLine("GPS2"));
+    must("page-says", w.status()["dual"]["f9p2"]["wrongPort"].num() == 1, "The module's page warns of it");
     reportRules(w);
 }
 
@@ -136,7 +137,12 @@ SCENARIO(User::WrongWiring, "keya-no-was-powered-late", "A Keya as the wheel ang
     must("no-was-fault", st["steer"]["wasOut"].num() == 0 && st["steer"]["wasBlock"].num() == 0 && st["steer"]["wasJump"].num() == 0,
          "With the Keya as the wheel angle the page does not go on showing a WAS fault",
          fmt("wasOut %g, wasBlock %g, wasJump %g", st["steer"]["wasOut"].num(), st["steer"]["wasBlock"].num(), st["steer"]["wasJump"].num()));
-    must("no-was-told", !told(w, mark, smark, "WAS"), "Nothing about a WAS is said when AgOpenWeb asks to steer", logSince(w, mark, 300) + " / " + lastScreen(w));
+    // (the Keya's wheel zero is told: "Keya without WAS: drive straight..." - nothing about a WAS fault)
+    must("no-was-told", !told(w, mark, smark, "WAS fault") && !told(w, mark, smark, "WAS check") && !told(w, mark, smark, "WAS jump") &&
+         !told(w, mark, smark, "WAS in range") && !told(w, mark, smark, "WAS plug"),
+         "Nothing about a WAS fault is said when AgOpenWeb asks to steer", logSince(w, mark, 300) + " / " + lastScreen(w));
+    tell("zero-found", w.aio.logHas("Keya wheel zero found driving straight", mark), "Finds the wheel zero (no WAS) while driving straight, before it steers",
+         w.aio.logLine("Keya wheel zero"));
     engage(w, false);
     w.run(1500);
     const std::string off = w.status()["steer"]["off"].str();
@@ -161,5 +167,38 @@ SCENARIO(User::WrongWiring, "tablet-other-subnet", "The tablet on 192.168.1.x, t
     w.run(3000);
     must("moved", w.aio.dev.ip == IPAddress(192, 168, 1, 126), "Moves to the tablet's subnet", w.aio.dev.ip.str());
     must("heard", !w.aow.heardPgn(126, w.now() - 3000).empty(), "AgOpenWeb hears it after the change");
+    reportRules(w);
+}
+
+SCENARIO(User::WrongWiring, "wheel-imu-upside-down", "The wheel IMU node fitted upside down on the knuckle (its yaw turns the other way)", { Kit::PumaCytron, Kit::F9pIbt2 })
+{
+    World w(kit);
+    w.wimu.fitted = true;
+    w.wimu.upsideDown = true;
+    w.tractor.wheelbase = 3.20f;
+    w.startUp();
+    wheelImuLearn(w);
+    tell("says-other-way", w.aio.logHas("[status] Wheel IMU: the node turns the other way from the tractor's IMU"), "Says the node turns the other way (and takes it into account)",
+         w.aio.logLine("Wheel IMU:"));
+    Json st = w.status();
+    must("ready", st["steer"]["wimu"]["state"].str() == "ready" && st["steer"]["wimu"]["dir"].num() == -1, "Ready, with the node's direction -1",
+         fmt("%s, dir %g", st["steer"]["wimu"]["state"].str().c_str(), st["steer"]["wimu"]["dir"].num()));
+    driveWheels(w, 8, 25000);
+    st = w.status();
+    must("curve", fabsf((float)st["steer"]["wimu"]["angle"].num() - 8.0f) < 1.0f, "Its angle right all the same: a gentle curve right (8 deg) within 1 deg",
+         fmt("%.2f deg", st["steer"]["wimu"]["angle"].num()));
+    reportRules(w);
+}
+
+SCENARIO(User::WrongWiring, "lsm6dsk320x-sj1-on-rvc",
+         "The LSM6DSK320X board in the BNO085 slot of an AiO still set up for a TM171 (SJ1 on RVC-RX5): the chip's SDA does not reach the Teensy",
+         { Kit::F9pIbt2 })
+{
+    World w(kit);
+    w.imu.kind = Imu::Lsm;
+    w.imu.on = false;                                  // nothing answers on I2C
+    w.startUp();
+    must("not-found", w.aio.logHas("[boot] IMU NOT detected"), "Says no IMU was found", w.aio.logLine("IMU"));
+    tell("says-sj1", w.aio.logHas("SJ1 on I2C-SDA0 (not RVC-RX5) and SLC bridged"), "Says what to solder on the AiO for an I2C IMU", w.aio.logLine("SJ1"));
     reportRules(w);
 }

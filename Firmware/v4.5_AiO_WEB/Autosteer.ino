@@ -107,7 +107,7 @@ uint8_t autoSteerUdpData[UDP_TX_PACKET_MAX_SIZE];  // Buffer For Receiving UDP D
 uint16_t loopTimeMs = 25;
 uint32_t autsteerLastTime = 0;
 uint32_t currentTime = 0;
-uint32_t steerLoopN = 0;        // steering loops run, for the loops per second in the report (zSafety.ino loopTick)
+uint32_t steerLoopN = 0;        // steering loops run, for the loop rate (Hz) in the report (zSafety.ino loopTick)
 // The kickout sensor filters keep their time constant at both rates: 0.6 / 0.7 of the old reading per 25 ms loop
 // (steerLoopApply; pressureFiltered() in zSafety.ino uses the pressure one too)
 float kickKeepPressure = 0.6f, kickKeepCurrent = 0.7f;
@@ -142,15 +142,16 @@ float inputWAS[WAS_MAP_N]  = { -50.00, -45.0, -40.0, -35.0, -30.0, -25.0, -20.0,
 float outputWAS[WAS_MAP_N] = { -50.00, -45.0, -40.0, -35.0, -30.0, -25.0, -20.0, -15.0, -10.0, -5.0, 0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0 };
 
 // The AiO firmware's multiMap (Rob Tillaart, github.com/RobTillaart/MultiMap), for floats
-float wasMap(float value)
+float wasMapTo(float value, const float* out)      // out: WAS_MAP_N values, one for each of inputWAS
 {
-	if (value <= inputWAS[0]) return outputWAS[0];
-	if (value >= inputWAS[WAS_MAP_N - 1]) return outputWAS[WAS_MAP_N - 1];
+	if (value <= inputWAS[0]) return out[0];
+	if (value >= inputWAS[WAS_MAP_N - 1]) return out[WAS_MAP_N - 1];
 	uint8_t pos = 1;
 	while (value > inputWAS[pos]) pos++;
-	if (value == inputWAS[pos]) return outputWAS[pos];
-	return (value - inputWAS[pos - 1]) * (outputWAS[pos] - outputWAS[pos - 1]) / (inputWAS[pos] - inputWAS[pos - 1]) + outputWAS[pos - 1];
+	if (value == inputWAS[pos]) return out[pos];
+	return (value - inputWAS[pos - 1]) * (out[pos] - out[pos - 1]) / (inputWAS[pos] - inputWAS[pos - 1]) + out[pos - 1];
 }
+float wasMap(float value) { return wasMapTo(value, outputWAS); }
 
 elapsedMillis gpsSpeedUpdateTimer = 0;
 
@@ -395,13 +396,15 @@ void autosteerSetup()
 }// End of Setup
 
 // AiO_WEB (3 Nov 2026): the steering loop rate from the web page (Settings > Steering), at start and when it is
-// changed. 40 Hz = a 25 ms loop and the WAS (ADS1115) at 128 samples a second, as before. 100 Hz = 10 ms and 250
-// samples a second (a reading takes 4 ms, well inside the loop, and is quieter than at 475). The gains come from the
+// changed. 40 Hz = a 25 ms loop and the WAS (ADS1115) at 128 Hz, as before. 100 Hz = 10 ms and the WAS at 250
+// Hz (a reading takes 4 ms, well inside the loop, and is quieter than at 475). The gains come from the
 // program per degree, not per loop, so they are the same at both rates; the watchdog and the WAS check count time
 // (above, zSafety.ino) and the kickout filters are scaled here, so they behave the same too.
+// AiO_WEB: a tractor steered through its own CAN bus (zTractorCan.ino): 25 Hz whatever is set, the rate its commands are
+// sent at in the AgOpenGPS CANBUS firmware: each loop moves the commanded curve a step.
 void steerLoopApply()
 {
-	loopTimeMs = cfg.steerLoop100 ? 10 : 25;
+	loopTimeMs = tractorSteer() ? 40 : cfg.steerLoop100 ? 10 : 25;
 	kickKeepPressure = powf(0.6f, loopTimeMs / 25.0f);   // 0.6 per 25 ms = 0.815 per 10 ms
 	kickKeepCurrent  = powf(0.7f, loopTimeMs / 25.0f);   // 0.7 per 25 ms = 0.867 per 10 ms
 	if (Autosteer_running) adc.setSampleRate(cfg.steerLoop100 ? ADS1115_REG_CONFIG_DR_250SPS : ADS1115_REG_CONFIG_DR_128SPS);
@@ -444,7 +447,7 @@ void autosteerLoop()
 		else if (steerConfig.SteerButton == 1)    //steer Button momentary
 		{
 			reading = digitalRead(STEERSW_PIN);
-			if (reading == LOW && previous == HIGH)
+			if ((reading == LOW && previous == HIGH) || tcanPressed(currentTime))   // (or the tractor's own button, zTractorCan.ino)
 			{
 				ledSteerPressed();                  // a flick on the STEER LED (zLeds.ino)
 				if (currentState == 1)
@@ -498,6 +501,8 @@ void autosteerLoop()
 				previous = 0;
 			}
 		}
+		// AiO_WEB: the tractor's own steer button in another switch mode: it only turns autosteer off (zTractorCan.ino)
+		if (tcanPressed(currentTime)) tcanButtonOff();
 		// AiO_WEB: the program's change is used by this block only (any switch mode): the packet sets it, this clears it
 		guidanceStatusChanged = false;
 
@@ -602,6 +607,8 @@ void autosteerLoop()
 		// the value for the web page (zSafety.ino): the kickout sensor, or else the pressure input
 		if (steerConfig.PressureSensor || steerConfig.CurrentSensor) sensorViewNote(sensorReading);
 		else sensorViewNote(pressureFiltered((float)analogRead(PRESSURE_SENSOR_PIN) * 0.25f));
+		// AiO_WEB: at its limit with autosteer off: it can never come on, said when the program asks (zSafety.ino)
+		kickRestNote((steerConfig.PressureSensor || (steerConfig.CurrentSensor && !isKeya)) && sensorReading >= steerConfig.PulseCountMax);
 
 		remoteSwitch = digitalRead(REMOTE_PIN); //read auto steer enable switch open = 0n closed = Off
 
@@ -613,12 +620,18 @@ void autosteerLoop()
 		  #endif
 		*/
 
+		// AiO_WEB: the wheel IMU chosen as the wheel angle sensor (web page, Settings > Steering; zWheelImu.ino). A WAS
+		// still fitted is read for the page and the history only
+		const bool imuWas = wasIsImu();
 		// AiO_WEB: Keya with the WAS on "differential" in AgOpenGPS = no WAS: the motor position is the
 		// wheel angle (below), as in the AiO firmware; the ADS1115 is not read and the WAS check is off
-		const bool keyaWas = isKeya && !steerConfig.SingleInputWAS;
+		const bool keyaWas = isKeya && !steerConfig.SingleInputWAS && !imuWas;
+		// AiO_WEB: a tractor with its own steering on the CAN bus gives the wheel angle too (zTractorCan.ino)
+		const bool canSteer = tractorSteer();
+		if (keyaWas || imuWas || canSteer) wasChecksIdle();   // AiO_WEB: the WAS does not steer: no fault of it is kept (zSafety.ino)
 
 		//get steering position
-		if (keyaWas) { wasChecksIdle(); }      // AiO_WEB: the WAS is not read: no fault of it is kept (zSafety.ino)
+		if (keyaWas || canSteer) { }
 		else if (steerConfig.SingleInputWAS)   //Single Input ADS
 		{
 			adc.setMux(ADS1115_REG_CONFIG_MUX_SINGLE_0);
@@ -643,8 +656,10 @@ void autosteerLoop()
 		// AiO_WEB: the same for a jump of the angle faster than wheels turn (a plug out that floats inside the
 		// range), and, with a steer switch left on, after the wheels did not follow (steerStuckCheck below) or
 		// did not answer the test push after a jump (wasTestFailed below).
-		const bool wasBad  = !keyaWas && wasCheck(steeringPosition);
-		const bool wasJump = !keyaWas && wasJumpCheck(steeringPosition);
+		const bool wasUsed = !keyaWas && !imuWas && !canSteer;
+		const bool wasBad  = wasUsed && wasCheck(steeringPosition);
+		const bool wasJump = wasUsed && wasJumpCheck(steeringPosition);
+		if (imuWas) wimuWasNote(steeringPosition);
 		if (wasBad || wasJump || steerStuckBlocked())
 		{
 			steerSwitch = 1;
@@ -653,8 +668,14 @@ void autosteerLoop()
 		}
 
 		// AiO_WEB: Keya heartbeat lost (CAN cable, plug, motor power) = autosteer off and blocked, like the
-		// WAS check (KeyaCANBUS.ino)
-		if (keyaCheck())
+		// WAS check (KeyaCANBUS.ino). A Keya without a WAS whose wheel zero is not known yet (start-up, or its heartbeat
+		// was lost) blocks it the same way until the zero is found driving straight (zKeyaZero.ino). So does the wheel IMU
+		// as the wheel angle sensor, while its angle is not known: lost, or not learned yet (zWheelImu.ino).
+		const bool keyaOut = keyaCheck();
+		const bool imuOut = wimuSteerCheck(imuWas);
+		// The tractor's own steering not heard, not ready, or not alone on the bus: the same (zTractorCan.ino).
+		const bool canOut = tcanSteerCheck(currentTime);
+		if (keyaZeroCheck(keyaWas) || keyaOut || imuOut || canOut)
 		{
 			steerSwitch = 1;
 			currentState = 1;
@@ -677,20 +698,29 @@ void autosteerLoop()
 
 		//convert position to steer angle. 32 counts per degree of steer pot position in my case
 		//  ***** make sure that negative steer angle makes a left turn and positive value is a right turn *****
-		if (keyaWas)
+		if (imuWas)
 		{
-			// AiO firmware: the Keya position / counts per degree, plus an offset learned slowly from the
-			// wheel angle the GPS heading gives (zHandlers.ino) while moving above 1.2 km/h
-			static float keya_GPS_offset = 0;
+			// AiO_WEB: real degrees already, the zero and each side's scale learned from the GPS: no counts per degree, no
+			// Invert WAS, no WAS offset and no Ackermann from the program (zWheelImu.ino)
+			steerAngleActual = wimuSteerAngle();
+			steeringPosition = (int16_t)constrain(steerAngleActual * steerSettings.steerSensorCounts, -32000.0f, 32000.0f);
+			helloSteerPosition = steeringPosition;
+		}
+		else if (canSteer)
+		{
+			// AiO_WEB: the curve on the tractor's CAN bus / counts per degree, plus the program's WAS offset; Invert WAS does
+			// not apply (zTractorCan.ino)
+			steerAngleActual = tcanSteerAngle();
+			steeringPosition = (int16_t)constrain(steerAngleActual * steerSettings.steerSensorCounts, -32000.0f, 32000.0f);
+			helloSteerPosition = steeringPosition;
+		}
+		else if (keyaWas)
+		{
+			// AiO firmware: the Keya position / counts per degree, plus its zero: found driving straight, then
+			// following the wheel angle the GPS heading gives (zHandlers.ino), each GPS epoch (zKeyaZero.ino)
 			steeringPosition = keyaSteeringPosition + steerSettings.wasOffset;
 			helloSteerPosition = steeringPosition;
-			const float keyaSteerAngleActual = (float)(steeringPosition) / steerSettings.steerSensorCounts;
-			if (gpsSpeed > 1.2 && !steerConfig.InvertWAS && wheelAngleGPSOk)
-			{
-				const float wasDiff = (keyaSteerAngleActual + keya_GPS_offset) - wheelAngleGPS;
-				keya_GPS_offset -= (wasDiff * (0.001));
-			}
-			steerAngleActual = keyaSteerAngleActual + keya_GPS_offset;
+			steerAngleActual = keyaZeroAngle((float)(steeringPosition) / steerSettings.steerSensorCounts);
 		}
 		else if (steerConfig.InvertWAS)
 		{
@@ -704,11 +734,11 @@ void autosteerLoop()
 		}
 
 		//Ackerman fix
-		if (steerAngleActual < 0) steerAngleActual = (steerAngleActual * steerSettings.AckermanFix);
+		if (steerAngleActual < 0 && !imuWas) steerAngleActual = (steerAngleActual * steerSettings.AckermanFix);
 
 		// bench (WAS check off) with no WAS: the reading is about 0 V, which shows as the wheels at
 		// full lock to one side on the program's screen. Send 0 degrees instead (zSafety.ino).
-		if (!keyaWas && wasBenchZero())
+		if (wasUsed && wasBenchZero())
 		{
 			steerAngleActual = 0;
 			helloSteerPosition = 0;
@@ -717,7 +747,7 @@ void autosteerLoop()
 		// AiO_WEB, as in the AiO firmware: a wheel angle beyond the WAS map (+-50 deg: a wrong calibration, a
 		// slipped sensor) or the program's speed above the maximum (web page, default 25 km/h) cuts autosteer.
 		// With the WAS voltage out of range the WAS check above decides (zSafety.ino), not this.
-		const bool angleOut = (steerAngleActual < inputWAS[0] || steerAngleActual > inputWAS[WAS_MAP_N - 1]) && (keyaWas || wasVoltsOk());
+		const bool angleOut = (steerAngleActual < inputWAS[0] || steerAngleActual > inputWAS[WAS_MAP_N - 1]) && (!wasUsed || wasVoltsOk());
 		const bool tooFast  = gpsSpeed > cfg.steerMaxKmh;
 		if (angleOut || tooFast)
 		{
@@ -729,7 +759,7 @@ void autosteerLoop()
 		}
 
 		// AiO firmware: WAS map (inputWAS -> outputWAS, the same values = no change)
-		steerAngleActual = wasMap(steerAngleActual);
+		steerAngleActual = canSteer ? tcanMap(steerAngleActual) : wasMap(steerAngleActual);
 
 		const bool steerOn = watchdogTimer < WATCHDOG_THRESHOLD;
 		if (steerOn)
@@ -790,10 +820,12 @@ void autosteerLoop()
 
 		// AiO_WEB: pushed at the Max Limit, the wheels must follow (zSafety.ino): a WAS plug out or a broken wire
 		// can read a still angle inside the voltage range while the wheels turn on. Off now, like a kickout.
-		// The same when, after a WAS jump, the angle did not follow the test push that starts the engage.
-		const bool stuck = steerStuckCheck(steerOn && !keyaWas, pwmAsk, steerAngleActual, steerAngleSetPoint);
+		// The same when, after a WAS jump, the angle did not follow the test push that starts the engage. A wheel IMU loose
+		// on its bracket or a frozen tractor IMU shows here too.
+		const bool stuck = steerStuckCheck(steerOn && !keyaWas && !canSteer, pwmAsk, steerAngleActual, steerAngleSetPoint);
 		const bool testBad = wasTestFailed();
-		if (stuck || testBad)
+		const bool canBad = tcanFollowBad(steerOn, steerAngleSetPoint, currentTime);   // the tractor's own steering: its wheels must follow (zTractorCan.ino)
+		if (stuck || testBad || canBad)
 		{
 			steerSwitch = 1;
 			currentState = 1;
@@ -954,12 +986,14 @@ void programPacket(uint8_t* udpPacket, int got, IPAddress from, bool viaXiao)
 				//Bit 8,9    set point steer angle * 100 is sent
 				steerAngleSetPoint = ((float)(autoSteerUdpData[8] | ((int8_t)autoSteerUdpData[9]) << 8)) * 0.01; //high low bytes
 
+				if (tcanReverse()) steerAngleSetPoint = -steerAngleSetPoint;   // AiO_WEB: a Cat MT in reverse (zTractorCan.ino)
+
 				//Serial.print("steerAngleSetPoint: ");
 				//Serial.println(steerAngleSetPoint);
 
 				//Serial.println(gpsSpeed);
 
-				if ((bitRead(guidanceStatus, 0) == 0) || (gpsSpeed < 0.1) || (steerSwitch == 1))
+				if ((bitRead(guidanceStatus, 0) == 0) || (gpsSpeed < 0.1 && !tcanAtRest()) || (steerSwitch == 1))
 				{
 					watchdogTimer = WATCHDOG_FORCE_VALUE; //turn off steering motor
 				}

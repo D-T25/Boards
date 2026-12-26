@@ -41,7 +41,7 @@ const char WEB_PAGE[] PROGMEM = R"WEBPAGE(<!doctype html>
 body{margin:0;background:var(--bg);color:var(--ink);accent-color:var(--acc);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{display:flex;align-items:center;gap:10px;padding:2px 16px;min-height:48px;background:var(--card);border-bottom:1px solid var(--line)}
 #top{position:sticky;top:0;z-index:3}   /* header and tabs stay in view while the page scrolls (small windows, the program's web cards) */
-header h1{font-size:16px;margin:0;font-weight:650;white-space:nowrap}
+header h1{font-size:16px;margin:0;font-weight:650;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 header .sub{color:var(--mute);font-size:13px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dot{width:11px;height:11px;border-radius:50%;background:var(--bad);flex:none}
 .dot.on{background:var(--ok)}
@@ -55,8 +55,10 @@ nav button.on{background:var(--acc);border-color:var(--acc);color:var(--accInk)}
 nav button.new::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-left:6px;vertical-align:middle}
 nav button.on.new::after{background:var(--accInk)}
 main{padding:14px 16px 40px;max-width:1100px;margin:0 auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px}
-.grid.fill{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px}
+.grid.fill{grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))}
+.span{grid-column:1/-1}
+.ctbl{border-collapse:collapse;width:100%}.ctbl th,.ctbl td{text-align:left;padding:2px 10px 2px 0;white-space:nowrap;vertical-align:top}.ctbl th{font-weight:600}.ctbl .chg{color:var(--warn);font-weight:600}
 .grid.gps>form{display:contents}
 .grid.gps>form>.row,.grid.gps>form>p,.grid.gps>form>details{grid-column:1/-1;margin:0}
 #fs .card{margin:0 0 12px}
@@ -65,7 +67,7 @@ main{padding:14px 16px 40px;max-width:1100px;margin:0 auto}
 dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0}
 dt{color:var(--mute)}
 dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-dd.nw{white-space:nowrap;overflow-wrap:normal}
+dd.nw{white-space:nowrap;overflow-wrap:normal}   /* short values only: a long one that cannot wrap pushes its whole column out of the card */
 .big{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
 .pill{display:inline-block;padding:1px 9px;border-radius:999px;font-size:13px;font-weight:600;background:var(--soft)}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
@@ -98,11 +100,15 @@ a.sec{display:inline-block;text-decoration:none}
 button.danger{border:1px solid var(--bad);background:transparent;color:var(--bad);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
 button:disabled{opacity:.45;cursor:default}
 button.locked{opacity:.45;cursor:not-allowed}
-.card.dim{opacity:.55}
 input:disabled,select:disabled,textarea:disabled,label.opt:has(input:disabled){opacity:.5;cursor:default}
 input[type=text]{font:inherit;font-family:var(--mono);padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);flex:1;min-width:180px}
 .opt{display:flex;gap:10px;align-items:flex-start;padding:5px 0}
 .opt input{margin-top:4px}
+.opt>span:not(.pair){flex:1;min-width:0}
+/* the long notes (.why) of the other tabs are folded behind a "?" on the card's title (whyInit); Settings and GPS keep theirs short and in view */
+.q{position:relative;margin-left:4px;width:22px;height:22px;padding:0;border:1.5px solid var(--acc);border-radius:50%;background:none;color:var(--acc);font:700 13px/1 inherit;font-family:inherit;cursor:pointer;vertical-align:1px}
+.q::after{content:"";position:absolute;inset:-11px}
+.q[aria-expanded=true]{background:var(--acc);color:var(--accInk)}
 .opt small{display:block;color:var(--mute)}
 .opt small.warn{color:var(--warn)}
 textarea{width:100%;box-sizing:border-box;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical;min-height:7em}
@@ -122,6 +128,8 @@ progress{width:100%;height:14px}
 .info{background:color-mix(in srgb,var(--acc) 16%,transparent);border:1px solid var(--acc);border-radius:12px;padding:9px 12px;margin:0 0 12px;font-weight:600}
 a{color:var(--acc)}
 .tbtn{margin-left:auto;flex:none;border:1px solid var(--line);background:var(--soft);color:var(--ink);border-radius:8px;min-width:44px;min-height:44px;padding:0;font:inherit;font-size:18px;font-weight:650;cursor:pointer}
+.tbtn+.tbtn{margin-left:0}
+a.tbtn{display:flex;align-items:center;padding:0 12px;font-size:14px;text-decoration:none}
 @media (max-width:520px){header .sub{display:none}}
 /* the page's own question box (ask / askText in the script): the browser's confirm() and prompt() show nothing inside an
    AgOpenWeb web card (its frame has no allow-modals), so the page never uses them; buttons 44 px high, as the cards ask */
@@ -155,8 +163,8 @@ p.chk{text-align:right;margin:4px 0 0}
 </head>
 <body>
 <div id="top">
-<header><span class="dot" id="dot" title="No answer from the module"></span><h1 id="ttl">Teensy · connecting…</h1><span class="sub" id="hdr"></span><button class="tbtn" id="theme" type="button" title="Light / dark">☀</button></header>
-<nav id="nav"><button data-t="status" class="on">Status</button><button data-t="log">Messages</button><button data-t="settings">Settings</button><button data-t="gps">GPS</button><button data-t="imu">IMU</button><button data-t="machine" id="navMach" class="hidden">Machine</button><button data-t="firmware">Firmware</button></nav>
+<header><span class="dot" id="dot" title="No answer from the module"></span><h1 id="ttl">Teensy · connecting…</h1><span class="sub" id="hdr"></span><a class="tbtn" id="guide" href="https://renatorgr.github.io/AgOpenWeb-Fork-Doc/modules/steer-module-page/" target="_blank" rel="noopener" title="What this tab does, with pictures (needs internet)">Guide</a><button class="tbtn" id="theme" type="button" title="Light / dark">☀</button></header>
+<nav id="nav"><button data-t="status" class="on">Status</button><button data-t="log">Messages</button><button data-t="settings">Settings</button><button data-t="gps">GPS</button><button data-t="imu" id="navImu" class="hidden">IMU</button><button data-t="machine" id="navMach" class="hidden">Machine</button><button data-t="can" id="navCan" class="noImpl hidden">CAN</button><button data-t="firmware">Firmware</button></nav>
 </div>
 <main>
 
@@ -181,7 +189,8 @@ p.chk{text-align:right;margin:4px 0 0}
    <dt>Switch</dt><dd id="sw">–</dd><dt>Speed (program)</dt><dd id="aogKmh">–</dd>
    <dt>WAS sensor</dt><dd id="wasV">–</dd><dt id="sensT">Pressure sensor</dt><dd id="sens">–</dd>
    <dt>Last turned off</dt><dd id="off">–</dd><dt>Message to the program</dt><dd id="hwMsg">–</dd>
-   <dt>Keya motor (CAN)</dt><dd id="keya">–</dd><dt>Angle from the GPS</dt><dd id="gpsWas">–</dd></dl>
+   <dt>Keya motor (CAN)</dt><dd id="keya">–</dd><dt id="gpsWasT" class="hidden">Angle from the GPS</dt><dd id="gpsWas" class="hidden">–</dd><dt id="kzT" class="hidden">Wheel zero (no WAS)</dt><dd id="kz" class="hidden">–</dd></dl>
+  <div class="row hidden" id="kzRow"><button class="sec" type="button" id="kzBtn">The wheels are straight now</button><span class="note" id="kzNote">A Keya without a WAS: sets its wheel zero at once (autosteer off). Or drive straight, forward, above 2.5 km/h for 5 m.</span></div>
   <details><summary class="note">Settings received from the program</summary>
   <dl><dt>Received</dt><dd id="scGot">–</dd><dt>Gain (Kp)</dt><dd id="scKp">–</dd><dt>Maximum PWM</dt><dd id="scHi">–</dd><dt>Minimum PWM</dt><dd id="scMin">–</dd>
    <dt>Low PWM</dt><dd id="scLow">–</dd><dt>Counts per degree</dt><dd id="scCounts">–</dd><dt>WAS offset</dt><dd id="scOff">–</dd><dt>Ackermann</dt><dd id="scAck">–</dd>
@@ -190,11 +199,23 @@ p.chk{text-align:right;margin:4px 0 0}
    <dt>Max wheel angle</dt><dd id="scMaxDeg">–</dd><dt>Min steer speed</dt><dd id="scMinKmh">–</dd><dt>Left / right</dt><dd id="scSide">–</dd></dl>
   <p class="note">Max wheel angle and min steer speed are the program's own limits (AgOpenWeb sends them), shown only: the firmware cuts beyond ±50° and uses the speeds of its Settings.</p>
   </details></div>
+ <div class="card noImpl hidden" id="wimuCard"><h2>Wheel IMU<span id="wimuTest"> (test)</span></h2>
+  <div class="big" id="wimuAng">–</div>
+  <p id="wimuSteps" class="note" style="white-space:pre-line"></p>
+  <dl><dt>State</dt><dd id="wimuState">–</dd><dt>WAS now</dt><dd id="wimuWas">–</dd><dt>Difference</dt><dd id="wimuDiff">–</dd></dl>
+  <details><summary class="note">What it has learned, the node</summary>
+  <dl><dt>Angle from the GPS</dt><dd id="wimuRef">–</dd><dt>Zero</dt><dd id="wimuZero">–</dd><dt>Scale left / right</dt><dd id="wimuScale">–</dd>
+   <dt>Drift per turn (left / right)</dt><dd id="wimuDrift">–</dd><dt>Node (CAN)</dt><dd id="wimuNode">–</dd><dt>Its IMU</dt><dd id="wimuImu">–</dd></dl>
+  <p class="note">Learned from the GPS while driving, again after every restart: the zero on straight stretches, each side's scale in gentle curves (4° to 15°), the drift after U-turns.</p></details>
+  <p class="note" id="wimuUse"></p>
+  <div class="row"><button class="sec" type="button" id="wimuCsv">Save the last 5 minutes (CSV)</button><span class="note" id="wimuCsvNote"></span></div></div>
  <div class="card hidden" id="dualCard"><h2>Dual-antenna heading</h2>
   <div class="big" id="dualHdg">–</div>
   <dl style="margin-top:6px"><dt>Status</dt><dd id="dualState">–</dd><dt>Source</dt><dd id="dualSrc">–</dd><dt>Quality (QF)</dt><dd id="qf">–</dd><dt>Antenna roll</dt><dd id="antRoll">–</dd><dt>Antenna distance</dt><dd id="dualBase">–</dd>
+   <dt id="rckT" class="hidden">Roll check</dt><dd id="rck" class="hidden">–</dd>
    <dt id="f2T" class="hidden">Second F9P</dt><dd id="f2" class="hidden">–</dd><dt id="f2TempT" class="hidden">Its temperature</dt><dd id="f2Temp" class="hidden">–</dd><dt id="f2SetT" class="hidden">Setup</dt><dd id="f2Set" class="hidden">–</dd></dl>
   <div class="box mono" id="hprRaw">–</div>
+  <div class="row hidden" id="rckRow"><button class="sec" type="button" id="rckRelearn">Learn the roll check again</button><span class="note" id="rckNote">Roll check: the IMU's roll against the antennas' roll, to see if the AiO box (the IMU) or an antenna has moved. Only a warning. Learn again after moving either on purpose.</span></div>
   <p class="note hidden" id="f2Go">Baud rate, check and AgOpenGPS settings: <a href="#" data-go="gps">GPS tab</a></p></div>
  <div class="card"><h2>IMU</h2>
   <div class="big" id="tmHdg">–</div>
@@ -206,17 +227,17 @@ p.chk{text-align:right;margin:4px 0 0}
    <dt id="tmSetupT" class="hidden">Setup</dt><dd id="tmSetup" class="hidden">–</dd></dl>
   <p class="note hidden" id="tmGo">Calibration and settings: <a href="#" data-go="imu">IMU tab</a></p></div>
  <div class="card"><h2>Connections</h2>
-  <dl><dt>Ethernet cable</dt><dd id="link" class="nw">–</dd><dt>Program</dt><dd id="aog" class="nw">–</dd><dt>Program IP</dt><dd id="aogIp" class="nw">–</dd><dt>Name on the network</dt><dd id="mdns" class="nw">–</dd>
+  <dl><dt>Ethernet cable</dt><dd id="link" class="nw">–</dd><dt>Program</dt><dd id="aog" class="nw">–</dd><dt>Program IP</dt><dd id="aogIp">–</dd><dt>Name on the network</dt><dd id="mdns" class="nw">–</dd>
    <dt>Up for</dt><dd id="up">–</dd>
    <dt>Sentences</dt><dd id="mode" class="nw">–</dd><dt class="noImpl">Choice</dt><dd id="modeSel" class="noImpl">–</dd><dt>Heading sent</dt><dd id="cSrc">–</dd><dt class="noImpl">In AgOpenGPS</dt><dd id="aogSrc" class="noImpl">–</dd><dt>Epochs sent</dt><dd id="epochs">–</dd></dl>
   <p class="note"><span class="noImpl">Sent to the program:</span><span class="onlyImpl">Sent to UDP 9990:</span></p><div class="box mono" id="sent">–</div>
   <p class="note">The receiver sends (last 5 s):</p><div class="box mono" id="rx">–</div></div>
  <div class="card"><h2>RTCM corrections</h2>
-  <dl><dt id="rtcmT">NTRIP (program)</dt><dd id="rtcm" class="nw">–</dd><dt>From</dt><dd id="rtcmFrom" class="nw">–</dd><dt>Received</dt><dd id="rtcmKB" class="nw">–</dd><dt>RTCM messages</dt><dd id="rtcmMsg">–</dd><dt>Types</dt><dd id="rtcmTypes">–</dd>
-   <dt>Radio (XBee)</dt><dd id="radio" class="nw">–</dd><dt>Received</dt><dd id="radioKB" class="nw">–</dd><dt>RTCM messages</dt><dd id="radioMsg">–</dd><dt>Types</dt><dd id="radioTypes">–</dd>
-   <dt class="noImpl">Shared on the network</dt><dd id="share" class="noImpl">–</dd></dl>
-  <p class="note">Messages with errors: bytes lost or changed on the way (weak radio signal, wrong port speed).<span class="noImpl"> The radio's messages are also sent on the network (UDP 2233), for an implement's GPS on the same cable (a seed drill's module): not while NTRIP arrives too.</span></p></div>
- <div class="card" id="xiaoCard"><h2>XIAO ESP32 (Serial2)</h2>
+  <dl><dt id="rtcmT">NTRIP (program)</dt><dd id="rtcm" class="nw">–</dd><dt>From</dt><dd id="rtcmFrom">–</dd><dt>Received</dt><dd id="rtcmKB" class="nw">–</dd><dt>RTCM messages</dt><dd id="rtcmMsg">–</dd><dt>Types</dt><dd id="rtcmTypes">–</dd>
+   <dt>Radio (XBee)</dt><dd id="radio" class="nw">–</dd><dt class="rdRow hidden">Received</dt><dd id="radioKB" class="rdRow nw hidden">–</dd><dt class="rdRow hidden">RTCM messages</dt><dd id="radioMsg" class="rdRow hidden">–</dd><dt class="rdRow hidden">Types</dt><dd id="radioTypes" class="rdRow hidden">–</dd>
+   <dt class="rdRow noImpl hidden">Shared on the network</dt><dd id="share" class="rdRow noImpl hidden">–</dd></dl>
+  <p class="note why">Messages with errors: bytes lost or changed on the way (weak radio signal, wrong port speed).<span class="noImpl"> The radio's messages are also sent on the network (UDP 2233), for an implement's GPS on the same cable (a seed drill's module): not while NTRIP arrives too.</span></p></div>
+ <div class="card hidden" id="xiaoCard"><h2>XIAO ESP32 (Serial2)</h2>
   <div class="big" id="xState">–</div>
   <dl style="margin-top:6px"><dt>Last hello</dt><dd id="xHello" class="nw">–</dd>
    <dt>Packets to the XIAO</dt><dd id="xTo">–</dd><dt>PGNs from the XIAO</dt><dd id="xFrom">–</dd><dt>Last PGN from the XIAO</dt><dd id="xLast">–</dd>
@@ -232,19 +253,48 @@ p.chk{text-align:right;margin:4px 0 0}
 <div class="grid">
  <div class="card"><h2>Machine module</h2>
   <div class="big" id="mState">–</div>
-  <dl style="margin-top:6px"><dt>IP</dt><dd id="mIp" class="nw">–</dd><dt>Last packet</dt><dd id="mAgo" class="nw">–</dd>
+  <dl style="margin-top:6px"><dt>IP</dt><dd id="mIp">–</dd><dt>Last packet</dt><dd id="mAgo" class="nw">–</dd>
    <dt>Packets</dt><dd id="mPkts">–</dd><dt>Checksum errors</dt><dd id="mBad">–</dd><dt>Last PGN</dt><dd id="mPgn">–</dd>
    <dt>Hello replies</dt><dd id="mHello">–</dd><dt>Sections from</dt><dd id="mSecFrom" class="nw">–</dd></dl>
   <p class="note hidden" id="mNoCrc" style="margin-top:8px">The hello replies come without a checksum, as the official Machine_UDP_v5 sends them: taken as they are, not counted as checksum errors.</p>
-  <p class="note" style="margin-top:8px">Sections: what the program asks for (PGN 254; above 16, PGN 229) and what the machine modules report open, in their PGN 237 (else PGN 160 or the hello reply); several modules together</p>
+  <p class="note why" style="margin-top:8px">Sections: what the program asks for (PGN 254; above 16, PGN 229) and what the machine modules report open, in their PGN 237 (else PGN 160 or the hello reply); several modules together</p>
   <div class="msecs" id="mSec"></div>
   <div class="mleg"><span><i class="s-on"></i>open</span><span><i class="s-off"></i>closed</span><span><i class="s-goingon"></i>asked on, still closed</span><span><i class="s-goingoff"></i>asked off, still open</span></div>
-  <p class="note">What the machine module (the official AgOpenGPS Machine_UDP_v5, the AiO v26's machine part, the sprayer or seed drill module) sends to UDP 9999, as the Teensy hears it. Only to look at: nothing here changes the module or the steering.</p></div>
+  <p class="note why">What the machine module (the official AgOpenGPS Machine_UDP_v5, the AiO v26's machine part, the sprayer or seed drill module) sends to UDP 9999, as the Teensy hears it. Only to look at: nothing here changes the module or the steering.</p></div>
  <div class="card hidden" id="mSprayCard"><h2>Sprayer</h2>
   <div class="big" id="mBar">–</div>
   <dl style="margin-top:6px"><dt>Flow</dt><dd id="mFlow">–</dd><dt>Total since the module started</dt><dd id="mTotal">–</dd>
-   <dt>Main switch</dt><dd id="mMain">–</dd><dt>Rate</dt><dd id="mRate">–</dd><dt>Alarms</dt><dd id="mAlarms">–</dd><dt>Last PGN 160 · 161</dt><dd id="mSprayAgo" class="nw">–</dd></dl>
+   <dt>Main switch</dt><dd id="mMain">–</dd><dt>Rate</dt><dd id="mRate">–</dd><dt>Alarms</dt><dd id="mAlarms">–</dd><dt>Last PGN 160 · 161</dt><dd id="mSprayAgo">–</dd></dl>
   <p class="note">Pressure, flow, total and main switch from its PGN 160; rate and alarms from its PGN 161 (ISOBUS process data, as AgOpenWeb reads them).</p></div>
+</div>
+</section>
+
+<section id="t-can" class="hidden">
+<div class="grid">
+ <div class="card"><h2>Tractor's own steering</h2>
+  <div class="big" id="canFind">–</div>
+  <p class="note" id="trTip"></p>
+  <dl id="trRows" class="hidden" style="margin-top:6px"><dt>Steering controller</dt><dd id="trCtl">–</dd><dt>Wheel angle</dt><dd id="trDeg">–</dd><dt>Tractor's steer button</dt><dd id="trBtn">–</dd><dt>Commands sent</dt><dd id="trSent">–</dd></dl>
+  <p class="note why">A tractor sold ready for autosteer (Claas, Valtra, Massey Ferguson, McCormick, Case IH, New Holland, Fendt, JCB, Lindner, Cat MT) has its own steering controller on its CAN bus: it needs no WAS, no valve and no Keya. This tab names it when it hears one; choose its brand in Settings and the module steers it, as the AgOpenGPS CANBUS firmware does. In the program: Steer Switch on Button, Proportional Gain 15, Max Limit 254, Min To Move 5 to begin with. Its own button then engages autosteer, except a Fendt's, which is on another CAN bus: engage it on the program's screen.</p></div>
+ <div class="card"><h2>CAN bus</h2>
+  <div class="big" id="canState">–</div>
+  <dl style="margin-top:6px"><dt>Speed</dt><dd>250 kbit/s (CAN3: AmpSeal 16 CAN H, 17 CAN L)</dd><dt>Frames</dt><dd id="canHz">–</dd><dt>Identifiers</dt><dd id="canIds">–</dd>
+   <dt>Keya motor</dt><dd id="canKeya">–</dd><dt>Wheel IMU node</dt><dd id="canWimu">–</dd></dl>
+  <p class="note why">This tab only listens. The module sends to a Keya, or to the tractor whose brand is chosen in Settings, and to nothing else. It is a node at 250 kbit/s: never connect it to a bus of another speed (a Fendt One's K-Bus runs at 500 kbit/s). The board needs its CAN chip (U17, with D5).</p></div>
+ <div class="card span"><h2>CAN monitor</h2>
+  <div class="row"><button class="sec" type="button" id="canPause">Pause</button><button class="sec" type="button" id="canClear">Clear</button><button class="sec" type="button" id="canCsv">Save the table (CSV)</button><input type="text" id="canFilter" placeholder="Filter: identifier or name"></div>
+  <p class="note" id="canNote"></p>
+  <div class="box mono" style="overflow-x:auto"><table class="ctbl" id="canTbl"><thead><tr><th>Identifier</th><th>What</th><th>Hz</th><th>Frames</th><th>Last bytes</th><th>Last</th></tr></thead><tbody></tbody></table></div>
+  <p class="note why">Every identifier heard since start-up or Clear (up to 64), with its last bytes; the bytes that changed in the last second are marked. A 29-bit identifier is read as J1939: its PGN, the address it went to and the one that sent it.</p></div>
+ <div class="card span"><h2>Tractor not on the list?</h2>
+  <p class="note" style="margin-top:0">Only for a steer-ready tractor that is not in the list of brands, or whose steer button does nothing here.</p>
+  <details id="crDet"><summary class="note">Record its CAN bus</summary>
+  <p class="note">One button records every frame for under 2 minutes, says what to do at each step and saves one file: that file is what it takes to add the tractor.</p>
+  <div class="row"><input type="text" id="crWho" maxlength="120" placeholder="Tractor: make, model, year, what steers it now"></div>
+  <div class="big hidden" id="crStep" style="margin:10px 0"></div>
+  <div class="row"><button class="act" type="button" id="crGo">Record</button><button class="sec hidden" type="button" id="crNext">Next step</button><button class="sec hidden" type="button" id="crStop">Stop and save</button></div>
+  <p class="note" id="crNote"></p></details>
+  <p class="note why">Set the tractor's brand to none first: then the module only listens. The file opens in SavvyCAN; from its version 243 on, the steps show there as markers and the tractor's description in the notes. A guidance system already on the tractor can stay connected and steer: its commands and the steering controller's answers are then in the file too, the best recording there is. Frames that were lost on the way are counted in the file. Keep people away from the wheels.</p></div>
 </div>
 </section>
 
@@ -257,45 +307,49 @@ p.chk{text-align:right;margin:4px 0 0}
 <p class="note warn hidden" data-locknote="b" style="margin:0 0 10px"></p>
 <form id="fs">
 <div class="card noImpl"><h2>Operating mode</h2>
- <label class="opt"><input type="radio" name="outputMode" value="2"><span>Automatic<small>Finds out which program is connected, from the «hello» it sends every second, and sends that program's sentences. Until then, the AgOpenGPS ones, which AgOpenWeb reads too.</small></span></label>
- <label class="opt"><input type="radio" name="outputMode" value="0"><span>AgOpenWeb<small>$GNGGA, $GNVTG, $GNTHS (antenna heading) and $INHPR (IMU) every epoch.</small></span></label>
- <label class="opt"><input type="radio" name="outputMode" value="1"><span>AgOpenGPS<small>$PAOGI (UM982 or dual F9P) or $PANDA (X20P / F9P) every epoch.</small></span></label>
- <label class="opt"><input type="checkbox" name="simMode" value="1"><span>Simulator<small class="warn">Only for tests with the program's simulator: the GPS is not sent to the program (AgOpenWeb switches its simulator off while it gets GPS, with or without a fix). Switch it off before going to the field.</small></span></label>
+ <label class="opt"><input type="radio" name="outputMode" value="2"><span>Automatic<small>Finds by itself which program is connected.</small></span></label>
+ <label class="opt"><input type="radio" name="outputMode" value="0"><span>AgOpenWeb<small>Sends $GNGGA, $GNVTG, $GNTHS (antenna heading) and $INHPR (IMU).</small></span></label>
+ <label class="opt"><input type="radio" name="outputMode" value="1"><span>AgOpenGPS<small>Sends $PAOGI (two antennas) or $PANDA (one antenna).</small></span></label>
+ <label class="opt"><input type="checkbox" name="simMode" value="1"><span>Simulator<small class="warn">Only for tests with the program's simulator: the GPS is not sent to the program. Switch it off before going to the field.</small></span></label>
 </div>
-<div class="card"><h2>Dual-antenna heading (UM982 / dual F9P)</h2>
- <label class="opt"><input type="checkbox" name="hprAcceptFloat" value="1"><span>Accept a float heading (QF 5)<small>Off: only with QF 4 (fixed). UM982 only: the dual F9P uses only the fixed one, as the AiO firmware.</small></span></label>
- <div class="opt"><span style="flex:1">Longest wait for the VTG and heading after the GGA<small>Default 60 ms. Longer delays the epoch; shorter may miss the heading (HPR or RELPOSNED).</small></span><select name="epochWaitMs"><option>20</option><option>30</option><option>40</option><option>50</option><option>60</option><option>70</option><option>80</option><option>100</option></select></div>
+<div class="card hidden" id="dualSet"><h2>Dual-antenna heading (UM982 / dual F9P)</h2>
+ <label class="opt"><input type="checkbox" name="hprAcceptFloat" value="1"><span>Accept a float heading (QF 5)<small>Off: only a fixed one (QF 4). UM982 only.</small></span></label>
+ <div class="opt"><span>Longest wait for the heading<small>How long each position waits for its heading, in ms. Default 60.</small></span><select name="epochWaitMs"><option>20</option><option>30</option><option>40</option><option>50</option><option>60</option><option>70</option><option>80</option><option>100</option></select></div>
 </div>
 <div class="card"><h2>IMU (TM171 / BNO085)</h2>
- <label class="opt"><input type="checkbox" name="tm171SwapRollPitch" value="1"><span>Swap roll and pitch<small>IMU turned 90° on the board. The "Use Y axis" of AgOpenGPS swaps them too.</small></span></label>
- <div class="opt"><span style="flex:1">Yaw direction<small>Automatic: learned in turns, from the antenna heading or, without it, from the GPS course.</small></span><select name="tm171YawSign"><option value="0">automatic</option><option value="1">+1</option><option value="-1">−1</option></select></div>
+ <label class="opt"><input type="checkbox" name="tm171SwapRollPitch" value="1"><span>Swap roll and pitch<small>For an IMU turned 90° on the board. The "Use Y axis" of AgOpenGPS does the same.</small></span></label>
+ <div class="opt"><span>Yaw direction<small>Automatic: learned in the first turns.</small></span><select name="tm171YawSign"><option value="0">automatic</option><option value="1">+1</option><option value="-1">−1</option></select></div>
 </div>
 <div class="card"><h2>GPS2 port (Serial2)</h2>
- <div class="opt"><span style="flex:1">On the GPS2 port: <b id="gps2Now">–</b><small>Automatic finds a XIAO or a second F9P by itself. Off ignores the port.</small></span><select name="xiaoOff"><option value="0">automatic</option><option value="1">off</option></select></div>
-</div>
+ <div class="opt"><span>On the GPS2 port: <b id="gps2Now">–</b><small>Automatic finds a XIAO or a second F9P. Off ignores the port.</small></span><select name="xiaoOff"><option value="0">automatic</option><option value="1">off</option></select></div>
+ <details id="g2Help" class="hidden"><summary class="note">A XIAO is fitted and nothing is found?</summary>
+  <p class="note">A new XIAO has to be programmed first, over USB-C: <a id="g2Files" href="#" target="_blank" rel="noopener">the files on GitHub</a>, and how, in the README there. Already programmed: check its power and the wires XIAO D6 → Teensy RX2, D7 ← TX2.</p></details>
 </div>
 <div class="card"><h2><span class="noImpl">Autosteer safety</span><span class="onlyImpl">Watchdog</span></h2>
- <label class="opt noImpl"><input type="checkbox" name="wasCheckOn" value="1"><span>Check the WAS sensor<small>If the WAS voltage leaves 0.2–4.8 V (broken wire, short, loose plug) autosteer switches off until the reading is normal again; the wheel always steers by hand. Off only on a bench without a WAS: the page and the program warn, and the angle goes to the program as 0°. On Differential a reading below −0.5 V is a fault too (nothing on AmpSeal pin 3).</small></span></label>
- <label class="opt"><input type="checkbox" name="wdtOn" value="1"><span>Watchdog<small>Restarts the Teensy if the firmware stops for 2 s<span class="noImpl">; half a second before, it switches the autosteer outputs (valve or motor) off</span>. Switching it off takes effect after the Teensy restarts.</small></span></label>
+ <label class="opt noImpl"><input type="checkbox" name="wasCheckOn" value="1"><span>Check the WAS sensor<small>Autosteer switches off when the WAS signal is lost (broken wire, short, loose plug). Off only on a bench without a WAS.</small></span></label>
+ <label class="opt"><input type="checkbox" name="wdtOn" value="1"><span>Watchdog<small>Restarts the Teensy if the firmware stops for 2 s<span class="noImpl">, with the steering output off</span>. Switching it off takes effect after a restart.</small></span></label>
 </div>
 <div class="card noImpl"><h2>Steering</h2>
- <div class="opt"><span style="flex:1">Minimum speed<small>Below it (the program's speed) the wheels are not turned. Default 0.2 km/h.</small></span><select name="steerMinKmhX10"><option value="1">0.1 km/h</option><option value="2">0.2 km/h</option><option value="3">0.3 km/h</option><option value="5">0.5 km/h</option><option value="10">1.0 km/h</option><option value="15">1.5 km/h</option><option value="20">2.0 km/h</option><option value="30">3.0 km/h</option></select></div>
- <div class="opt"><span style="flex:1">Maximum speed<small>Above it autosteer switches off. Default 25 km/h.</small></span><select name="steerMaxKmh"><option value="10">10 km/h</option><option value="15">15 km/h</option><option value="20">20 km/h</option><option value="25">25 km/h</option><option value="30">30 km/h</option><option value="35">35 km/h</option><option value="40">40 km/h</option></select></div>
- <div class="opt"><span style="flex:1">Soft start<small>When autosteer engages, the valve or motor output rises over this time instead of jumping; on a big step or a change of direction, over half of it. Off: as before (default). Try 0.5 s in the field.</small></span><select name="softStartX10ms"><option value="0">off</option><option value="20">0.2 s</option><option value="30">0.3 s</option><option value="50">0.5 s</option><option value="75">0.75 s</option><option value="100">1 s</option></select></div>
- <div class="opt"><span style="flex:1">Kickout delay<small>Pressure or current sensor, a Keya's own current too (not its slip): autosteer switches off only when the reading stays above the limit this long, so a short peak does not stop it. Default 0.5 s; 0: at once.</small></span><select name="currentKickX10ms"><option value="0">0 (at once)</option><option value="25">0.25 s</option><option value="50">0.5 s</option><option value="100">1 s</option></select></div>
- <div class="opt"><span style="flex:1">Steering loop<small>How often the wheel angle is read and the valve or motor output updated. 100 Hz: as the AiO 26 firmware and AgOpenWeb's steering packets (the WAS read 250 times a second instead of 128); the gains stay the same. Try it once the tractor steers well at 40 Hz.</small></span><select name="steerLoop100"><option value="0">40 Hz</option><option value="1">100 Hz</option></select></div>
+ <div class="opt"><span>Wheel angle from<small>WAS: the sensor on the board's plug, or a Keya without one. Wheel IMU: an IMU on the steered wheel; after every start it needs a turn and 5 m straight.</small></span><select name="wasFrom"><option value="0">WAS</option><option value="1">Wheel IMU</option></select></div>
+ <div class="opt"><span>Tractor's own steering<small>Only for a tractor sold ready for autosteer: the module steers it through its CAN bus, with no WAS, valve or Keya. The <a href="#" data-go="can">CAN tab</a> says which one it hears.</small></span><select name="tractorBrand"><option value="0">none</option><option value="1">Claas</option><option value="2">Valtra / Massey Ferguson / McCormick</option><option value="3">Case IH / New Holland</option><option value="4">Fendt</option><option value="5">JCB</option><option value="6">Lindner</option><option value="7">Cat MT (late)</option><option value="8">Cat MT (early)</option></select></div>
+ <div class="opt"><span>Minimum speed<small>Below it the wheels are not turned. Default 0.2 km/h.</small></span><select name="steerMinKmhX10"><option value="1">0.1 km/h</option><option value="2">0.2 km/h</option><option value="3">0.3 km/h</option><option value="5">0.5 km/h</option><option value="10">1.0 km/h</option><option value="15">1.5 km/h</option><option value="20">2.0 km/h</option><option value="30">3.0 km/h</option></select></div>
+ <div class="opt"><span>Maximum speed<small>Above it autosteer switches off. Default 25 km/h.</small></span><select name="steerMaxKmh"><option value="10">10 km/h</option><option value="15">15 km/h</option><option value="20">20 km/h</option><option value="25">25 km/h</option><option value="30">30 km/h</option><option value="35">35 km/h</option><option value="40">40 km/h</option></select></div>
+ <div class="opt"><span>Soft start<small>When autosteer engages, the steering output rises over this time instead of jumping. Default off.</small></span><select name="softStartX10ms"><option value="0">off</option><option value="20">0.2 s</option><option value="30">0.3 s</option><option value="50">0.5 s</option><option value="75">0.75 s</option><option value="100">1 s</option></select></div>
+ <div class="opt"><span>Kickout delay<small>How long the pressure or the current must stay above its limit before autosteer switches off. Default 0.5 s.</small></span><select name="currentKickX10ms"><option value="0">0 (at once)</option><option value="25">0.25 s</option><option value="50">0.5 s</option><option value="100">1 s</option></select></div>
+ <div class="opt"><span>Steering loop<small>How often the steering is corrected. Try 100 Hz only once the tractor steers well at 40 Hz (default).</small></span><select name="steerLoop100"><option value="0">40 Hz</option><option value="1">100 Hz</option></select></div>
 </div>
 <div class="card"><h2>Module role</h2>
- <div class="opt"><span style="flex:1">This module is on<small>Tractor: the steer module and the tractor's GPS, as always. Implement: a GPS on an implement (a trailed seed drill) to measure where it really goes: its positions go to UDP 9990, where renatorgr/AgOpenWeb reads them (Network IO &gt; Implement GPS), never to the program's 9999 as the tractor's GPS; it answers no hello and never steers; IP .130, http://aio-implement.local/. Takes effect after a restart. Never choose Implement on the tractor's own module.</small></span><select name="role"><option value="0">Tractor</option><option value="1">Implement</option></select></div>
+ <div class="opt"><span>This module is on<small>Tractor: it steers and is the tractor's GPS. Implement: it only measures where the implement goes and never steers. Never choose Implement on the tractor's own module. Takes effect after a restart.</small></span><select name="role"><option value="0">Tractor</option><option value="1">Implement</option></select></div>
  <div class="row hidden" id="roleRow"><span class="note warn" id="roleMsg"></span><button class="sec" type="button" id="roleRestart">Restart now</button></div>
 </div>
 <div class="card"><h2>Board LEDs</h2>
- <div class="opt"><span style="flex:1">What the three LEDs mean<small id="ledHelp"></small></span><select name="ledMode"><option value="0">AiO 26</option><option value="1">Old (AiO v4)</option></select></div>
-</div><div class="row"><button class="act" type="submit" data-lock="b">Save</button><button class="sec" type="button" id="defaults" data-lock="b">Restore defaults</button><span id="setMsg" class="note"></span></div>
+ <div class="opt"><span>What the three LEDs mean<small id="ledHelp"></small></span><select name="ledMode"><option value="0">AiO 26</option><option value="1">Old (AiO v4)</option></select></div>
+</div>
+<div class="row"><button class="act" type="submit" data-lock="b">Save</button><button class="sec" type="button" id="defaults" data-lock="b">Restore defaults</button><span id="setMsg" class="note"></span></div>
 <p class="note">Saved in the Teensy (EEPROM) and applied at once, without a restart.<span class="noImpl"> The steering settings still come from AgOpenWeb / AgOpenGPS.</span></p>
 </form>
-<div class="card"><h2>Notes about this installation</h2>
- <p class="note">Wiring, calibration values, what was changed and when: whatever the next person at this module should know. Kept in the Teensy (EEPROM) through firmware updates, and put in the diagnostic report.</p>
+<div class="card" style="margin-top:12px"><h2>Notes about this installation</h2>
+ <p class="note">Wiring, calibration values, what was changed and when. Kept in the Teensy through firmware updates, and put in the diagnostic report.</p>
  <textarea id="noteTxt" maxlength="1000" rows="6" spellcheck="false" disabled placeholder="e.g. WAS: 3-wire sensor, Single input, zero 2550. Pressure sensor 0-100 bar on A10, reads 25 at rest. TM171 on Serial5, TX5 wire fitted 23 Oct."></textarea>
  <div class="row"><button class="act" type="button" id="noteSave" data-lock="b" disabled>Save the notes</button><span id="noteMsg" class="note"></span></div>
 </div>
@@ -309,7 +363,7 @@ p.chk{text-align:right;margin:4px 0 0}
  <dl style="margin-top:6px"><dt>Make</dt><dd id="gKind">–</dd><dt>Firmware</dt><dd id="gFw">–</dd><dt id="gProtT">Protocol</dt><dd id="gProt">–</dd><dt>Temperature</dt><dd id="gTemp">–</dd><dt id="gNmeaT" class="hidden">NMEA version</dt><dd id="gNmea" class="hidden">–</dd><dt>Identified</dt><dd id="gId">–</dd></dl>
  <p id="ck0FwNote" class="note bad hidden">Wrong firmware: AgOpenGPS uses HPG 1.13 (the AOGConfigOMatic settings are for it). Download it and install it on the F9P with AOGConfigOMatic («Flash firmware») or u-center: <a href="https://raw.githubusercontent.com/lansalot/AOGConfigOMatic/cd8800f98c1d80fda9a3da470d6875cceb4f43b9/AOGConfigOMatic/UBX113.bin" target="_blank" rel="noopener" referrerpolicy="no-referrer">UBX113.bin (HPG 1.13)</a> · <a href="https://github.com/lansalot/AOGConfigOMatic/releases" target="_blank" rel="noopener">AOGConfigOMatic</a>. Without opening the box: «Receiver firmware update over the network», below.</p>
  <div class="row"><button class="sec" type="button" id="gIdent" data-lock="b">Ask again</button><button class="sec hidden" type="button" id="gUbxOn" data-lock="b">Switch the UBX output on (u-blox)</button></div>
- <p class="note">The Teensy asks the receiver what it is: VERSIONA to the UM982, UBX-MON-VER to the F9P / X20P. The sentences sent to the program do not depend on it.</p></div>
+ <p class="note">What the receiver answers when the Teensy asks what it is.</p></div>
 <div class="card" id="ck0"><h2>Receiver check</h2>
  <dl><dt>Data at 460800 baud</dt><dd id="ck0Data">–</dd><dt>Reaching the Teensy</dt><dd id="ck0Hz">–</dd><dt>What the Teensy needs</dt><dd id="ck0Need">–</dd><dt>AgOpenGPS settings</dt><dd id="ck0Ago">–</dd></dl>
  <p id="ck0Warn" class="note bad hidden"></p>
@@ -334,10 +388,10 @@ p.chk{text-align:right;margin:4px 0 0}
  <p class="note">The second F9P (GPS2 port) sends the RELPOSNED to the Teensy at 460800 baud. Its AgOpenGPS settings are those of DualRelPos.txt.</p></div>
 <div class="card" id="rp"><h2>Receiver firmware update over the network</h2>
  <details id="rpDet"><summary class="note" id="rpSum">Checking the receiver's firmware…</summary>
- <p class="note">u-blox's update program on a PC on the tractor network talks to the receiver through this module, so new firmware goes in without opening the box (a u-blox receiver takes it only on its UART1, wired to the Teensy). Tractor parked, autosteer off. While the bridge is on: no steering, no GPS to the program.</p>
+ <p class="note">New firmware for a u-blox receiver from a PC on the tractor network, without opening the box. Tractor parked, autosteer off. While the bridge is on: no steering, no GPS to the program.</p>
  <dl><dt>State</dt><dd id="rpState">–</dd><dt>PC</dt><dd id="rpPc">–</dd><dt>Speed now</dt><dd id="rpBaud">–</dd><dt>Bytes</dt><dd id="rpBytes">–</dd><dt>Ends by itself</dt><dd id="rpLeft">–</dd></dl>
- <div class="opt"><span style="flex:1">Port<small>GPS: the receiver (X20P, F9P, UM982) or the first F9P of two. GPS2: the second F9P.</small></span><select id="rpPort"><option value="0">GPS</option><option value="1">GPS2</option></select></div>
- <div class="opt"><span style="flex:1">Speed for port 2218<small>The receiver's UART1 speed: 460800 after the Teensy's settings, 38400 from the factory. A COM port program on port 2217 sets its own.</small></span><select id="rpSpeed"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option><option>230400</option><option selected>460800</option><option>921600</option></select></div>
+ <div class="opt"><span>Port<small>GPS: the receiver, or the first F9P of two. GPS2: the second F9P.</small></span><select id="rpPort"><option value="0">GPS</option><option value="1">GPS2</option></select></div>
+ <div class="opt"><span>Speed for port 2218<small>460800 after the Teensy's settings, 38400 from the factory.</small></span><select id="rpSpeed"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option><option>230400</option><option selected>460800</option><option>921600</option></select></div>
  <div class="row"><button class="act" type="button" id="rpStart" data-lock="m">Start the bridge</button><button class="sec hidden" type="button" id="rpStop">Stop (the Teensy restarts)</button></div>
  <p id="rpMsg" class="note"></p>
  <div id="rpCmdBox">
@@ -349,15 +403,15 @@ p.chk{text-align:right;margin:4px 0 0}
   <div class="opt"><span style="flex:1">Firmware file<small id="rpFileWhere">–</small></span><b class="mono rpName" id="rpFileName">–</b></div>
   <div class="row"><a class="sec" id="rpGetExe" href="https://raw.githubusercontent.com/lansalot/AOGConfigOMatic/cd8800f98c1d80fda9a3da470d6875cceb4f43b9/AOGConfigOMatic/ubxfwupdate.exe" download referrerpolicy="no-referrer">Download ubxfwupdate.exe</a><a class="sec hidden" id="rpGet" href="https://raw.githubusercontent.com/lansalot/AOGConfigOMatic/cd8800f98c1d80fda9a3da470d6875cceb4f43b9/AOGConfigOMatic/UBX113.bin" download referrerpolicy="no-referrer">Download UBX113.bin</a></div>
   <details id="rpWhereDet"><summary class="note">Another folder or another file</summary>
-   <div class="opt"><span style="flex:1">Program<small>Where ubxfwupdate.exe is: its folder or the whole path (u-center 2 has one in %LOCALAPPDATA%\Programs\u-center2\utilities). Empty: Downloads.</small></span><input id="rpExe" type="text" spellcheck="false" autocomplete="off" placeholder="Downloads"></div>
-   <div class="opt"><span style="flex:1">Firmware file<small>Its name in Downloads, or the whole path.</small></span><input id="rpFile" type="text" spellcheck="false" autocomplete="off" placeholder="firmware .bin"></div></details>
+   <div class="opt"><span>Program<small>Where ubxfwupdate.exe is: its folder or the whole path. Empty: Downloads.</small></span><input id="rpExe" type="text" spellcheck="false" autocomplete="off" placeholder="Downloads"></div>
+   <div class="opt"><span>Firmware file<small>Its name in Downloads, or the whole path.</small></span><input id="rpFile" type="text" spellcheck="false" autocomplete="off" placeholder="firmware .bin"></div></details>
   <div class="row"><button class="act" type="button" id="rpBat">Download the update file (.bat)</button><button class="sec" type="button" id="rpCopy">Copy the command</button></div>
   <details id="rpCmdDet"><summary class="note">The whole command</summary><textarea id="rpCmd" class="mono" rows="5" readonly spellcheck="false"></textarea></details>
   <ol class="note">
    <li>The two files in Downloads: «Download ubxfwupdate.exe» (the browser may ask to keep it) and the firmware (F9P: «Download UBX113.bin»; X20P: from u-blox's page). Nothing to install or open: the command finds them there. A browser that saves in another folder: give it under «Another folder or another file» (the .bat works from the folder it is in).</li>
    <li>Start the bridge with the receiver's speed (460800 after the Teensy's settings, 38400 from the factory).</li>
    <li>«Download the update file (.bat)» and double-click it in Downloads: it fetches ubxfwupdate.exe and UBX113.bin if they are not there yet (an X20P's file: from u-blox's page), checks the bridge, runs the update and keeps its window open with the result (the first time Windows may say it protected the PC: «More info», «Run anyway»). Or «Copy the command» and paste it in the Command Prompt (right click). About 40 s for the X20P, then «Firmware Update SUCCESS».</li>
-   <li>Stop. The receiver comes back with its factory settings: the Teensy finds it and loads the AgOpenGPS settings by itself.</li>
+   <li>Stop. The receiver comes back with its factory settings: the Teensy finds it and loads the AgOpenGPS settings by itself. No receiver data on this tab a minute after Stop (an X20P stayed silent on 19 Dec 2026): cut the board's power for 10 s.</li>
    <li>If it fails: download the report (Firmware tab) before Stop. «Version poll failed» at once: the receiver sits in its loader after a failed try; cut the board's power for 10 s, then start again.</li>
   </ol></div>
  <p id="rpCmdUm" class="note hidden">The UM982 is a Unicore receiver: u-blox's update program does not update it.</p>
@@ -367,8 +421,8 @@ p.chk{text-align:right;margin:4px 0 0}
  </ol></details></details></div>
 <form id="fu" class="hidden">
 <div class="card"><h2>Position</h2>
- <div class="opt"><span style="flex:1">Rate<small>AgOpenGPS and AgOpenWeb use 10 Hz.</small></span><select name="rate"><option value="1000">1 Hz</option><option value="500">2 Hz</option><option value="200">5 Hz</option><option value="125">8 Hz</option><option value="100">10 Hz</option><option value="50">20 Hz</option></select></div>
- <div class="opt"><span style="flex:1">Dynamic model<small>The movement the receiver expects.</small></span><select name="dyn"><option value="0">portable</option><option value="2">stationary</option><option value="3">pedestrian</option><option value="4">automotive</option><option value="5">sea</option><option value="6">airborne &lt;1 g</option><option value="7">airborne &lt;2 g</option><option value="8">airborne &lt;4 g</option><option value="9">wrist</option><option value="10">bike</option><option value="11">lawn mower</option><option value="12">e-scooter</option></select></div>
+ <div class="opt"><span>Rate<small>AgOpenGPS and AgOpenWeb use 10 Hz.</small></span><select name="rate"><option value="1000">1 Hz</option><option value="500">2 Hz</option><option value="200">5 Hz</option><option value="125">8 Hz</option><option value="100">10 Hz</option><option value="50">20 Hz</option></select></div>
+ <div class="opt"><span>Dynamic model<small>The movement the receiver expects.</small></span><select name="dyn"><option value="0">portable</option><option value="2">stationary</option><option value="3">pedestrian</option><option value="4">automotive</option><option value="5">sea</option><option value="6">airborne &lt;1 g</option><option value="7">airborne &lt;2 g</option><option value="8">airborne &lt;4 g</option><option value="9">wrist</option><option value="10">bike</option><option value="11">lawn mower</option><option value="12">e-scooter</option></select></div>
  <label class="opt"><input type="checkbox" name="hp" value="1"><span>High-precision NMEA<small>More decimals in the latitude, longitude and altitude.</small></span></label>
 </div>
 <div class="card"><h2>UART1 (wired to the Teensy)</h2>
@@ -392,17 +446,17 @@ p.chk{text-align:right;margin:4px 0 0}
 </form>
 <form id="fm" class="hidden" novalidate>
 <div class="card"><h2>Position (UM982)</h2>
- <div class="opt"><span style="flex:1">Rate of the GGA, VTG and HPR<small>AgOpenGPS and AgOpenWeb use 10 Hz. The three always go together.</small></span><select name="rate"><option value="">–</option><option value="1000">1 Hz</option><option value="500">2 Hz</option><option value="200">5 Hz</option><option value="100">10 Hz</option><option value="50">20 Hz</option></select></div>
+ <div class="opt"><span>Rate of the GGA, VTG and HPR<small>AgOpenGPS and AgOpenWeb use 10 Hz. The three always go together.</small></span><select name="rate"><option value="">–</option><option value="1000">1 Hz</option><option value="500">2 Hz</option><option value="200">5 Hz</option><option value="100">10 Hz</option><option value="50">20 Hz</option></select></div>
  <p id="mRateWarn" class="note warn hidden">The VTG or the HPR does not come at the GGA's rate: writing sets them right.</p>
- <div class="opt"><span style="flex:1">Working mode<small>MODE ROVER. Unicore gives survey for precision agriculture.</small></span><select name="mode"><option value="">–</option><option value="0">UAV (default)</option><option value="1">automotive</option><option value="2">survey</option><option value="3">survey, lawn mower</option></select></div>
- <div class="opt"><span style="flex:1">Longest age of the RTK corrections<small>With no corrections for longer, the receiver leaves RTK. UM982 default: 600 s.</small></span><select name="rtkTo"><option value="">–</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">60 s</option><option value="120">120 s</option><option value="300">300 s</option><option value="600">600 s</option></select></div>
- <div class="opt"><span style="flex:1">SBAS<small>Corrections by satellite (EGNOS in Europe), useful only without RTK.</small></span><select name="sbas"><option value="">–</option><option value="0">off</option><option value="1">automatic</option><option value="2">EGNOS</option></select></div>
+ <div class="opt"><span>Working mode<small>Unicore gives survey for precision agriculture.</small></span><select name="mode"><option value="">–</option><option value="0">UAV (default)</option><option value="1">automotive</option><option value="2">survey</option><option value="3">survey, lawn mower</option></select></div>
+ <div class="opt"><span>Longest age of the RTK corrections<small>With no corrections for longer, the receiver leaves RTK. UM982 default: 600 s.</small></span><select name="rtkTo"><option value="">–</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">60 s</option><option value="120">120 s</option><option value="300">300 s</option><option value="600">600 s</option></select></div>
+ <div class="opt"><span>SBAS<small>Corrections by satellite (EGNOS in Europe), useful only without RTK.</small></span><select name="sbas"><option value="">–</option><option value="0">off</option><option value="1">automatic</option><option value="2">EGNOS</option></select></div>
 </div>
 <div class="card" id="mHd"><h2>Dual-antenna heading</h2>
- <div class="opt"><span style="flex:1">Heading mode<small>CONFIG HEADING. Default: fixed length.</small></span><select name="hdMode"><option value="">–</option><option value="0">fixed length</option><option value="1">variable length</option><option value="2">static antennas</option><option value="3">low dynamics</option><option value="4">tractor</option></select></div>
- <div class="opt"><span style="flex:1">Distance between the antennas<small>Centre to centre, in cm, and the tolerance. Empty: automatic. Wrong: no heading.</small></span><span class="pair"><input type="number" name="hdLen" min="10" max="20000" step="1" placeholder="auto" style="width:5.2em"><span>±</span><input type="number" name="hdTol" min="1" max="1000" step="1" placeholder="3" style="width:3.9em"><span>cm</span></span></div>
- <div class="opt"><span style="flex:1">Heading correction<small>CONFIG HEADING OFFSET, in degrees. Use this or AgOpenWeb's DualHeadingOffset, not both.</small></span><input type="number" name="hdOff" min="-180" max="180" step="0.01"></div>
- <div class="opt"><span style="flex:1">Pitch correction<small>In degrees.</small></span><input type="number" name="ptOff" min="-90" max="90" step="0.01"></div>
+ <div class="opt"><span>Heading mode<small>Default: fixed length.</small></span><select name="hdMode"><option value="">–</option><option value="0">fixed length</option><option value="1">variable length</option><option value="2">static antennas</option><option value="3">low dynamics</option><option value="4">tractor</option></select></div>
+ <div class="opt"><span>Distance between the antennas<small>In cm, and its tolerance. Empty: automatic. Wrong: no heading.</small></span><span class="pair"><input type="number" name="hdLen" min="10" max="20000" step="1" placeholder="auto" style="width:5.2em"><span>±</span><input type="number" name="hdTol" min="1" max="1000" step="1" placeholder="3" style="width:3.9em"><span>cm</span></span></div>
+ <div class="opt"><span>Heading correction<small>In degrees. Use this or AgOpenWeb's DualHeadingOffset, not both.</small></span><input type="number" name="hdOff" min="-180" max="180" step="0.01"></div>
+ <div class="opt"><span>Pitch correction<small>In degrees.</small></span><input type="number" name="ptOff" min="-90" max="90" step="0.01"></div>
 </div>
 <div class="card"><h2>Constellations (UM982)</h2>
  <label class="opt"><input type="checkbox" name="gps" value="1"><span>GPS</span></label>
@@ -426,7 +480,7 @@ p.chk{text-align:right;margin:4px 0 0}
  <h2>Command for the UM982</h2>
  <div class="row"><input type="text" id="umCmd" placeholder="e.g. UNILOGLIST" autocomplete="off" autocapitalize="characters" spellcheck="false"><button class="act" id="umSend" data-lock="b">Send</button></div>
  <div class="row"><span class="note">Fill in:</span><button class="sec" data-c="CONFIG">CONFIG</button><button class="sec" data-c="UNILOGLIST">UNILOGLIST</button><button class="sec" data-c="SAVECONFIG">SAVECONFIG</button></div>
- <p class="note">The command goes to the UM982 port wired to the Teensy. <b>CONFIG</b> shows the configuration and <b>UNILOGLIST</b> the active messages. A change is kept only after <b>SAVECONFIG</b>. Careful with FRESET (back to the factory settings, port speed included) and with changing the port speed: the Teensy stops hearing the receiver.</p>
+ <p class="note"><b>CONFIG</b> shows the configuration, <b>UNILOGLIST</b> the active messages. A change is kept only after <b>SAVECONFIG</b>. Careful with FRESET and with the port speed: the Teensy can stop hearing the receiver.</p>
 </div>
 <p class="note" style="margin-top:12px">UM982 replies (for 5 s after each command):</p>
 <div id="umOut" class="mono"></div>
@@ -442,7 +496,7 @@ p.chk{text-align:right;margin:4px 0 0}
   <p class="note hidden" id="imuWire">Everything on this tab sends commands to the TM171, so it needs one wire from Teensy pin 20 (TX5) to the TM171 RX pin. The board only wires the other direction.</p></div>
  <div class="card hidden" id="tmCalCard"><h2>TM171 calibration</h2>
   <dl><dt>Quality (QoS)</dt><dd id="tmQos2">–</dd><dt>Gyro calibration</dt><dd id="tmCal2">–</dd></dl>
-  <p class="note">Quality (QoS) is the TM171's own figure, 0 to 5, higher is better. If it stays at 3 or lower with the tractor parked for a few minutes, run Calibrate gyro and see if it rises.</p>
+  <p class="note why">Quality (QoS) is the TM171's own figure, 0 to 5, higher is better. If it stays at 3 or lower with the tractor parked for a few minutes, run Calibrate gyro and see if it rises.</p>
   <div class="row hidden" id="tmCalRow"><button class="sec" type="button" id="tmCalBtn" data-lock="m">Calibrate gyro</button><span class="note">Takes 20 s. Park the tractor and switch autosteer off; the engine can stay running. The result is kept until the TM171 is powered off.</span></div>
   <div class="row hidden" id="tmInstRow"><button class="sec" type="button" id="tmInstBtn" data-lock="m">New install calibration</button><span class="note">Stored in the TM171's flash. Run it once after installing the TM171, or after a large temperature change: about 20 s, tractor parked, autosteer off, power on throughout. Then switch the whole module off and on (the TM171 has no switch of its own).</span></div>
  </div>
@@ -463,6 +517,11 @@ p.chk{text-align:right;margin:4px 0 0}
    <p class="note">Settings are read from the TM171 at start-up (requires the TX5 wire). UART baud rate: <span id="tsBaud">–</span>. The baud rate is only changed by "Fix TM171 setup".</p>
    </div></details>
  </div>
+ <div class="card hidden" id="sdCard"><h2>Start direction test</h2>
+  <dl><dt>Test</dt><dd id="sdSt">–</dd><dt>IMU data</dt><dd id="sdData">–</dd><dt>Starts measured</dt><dd id="sdN">–</dd><dt>Against the antennas</dt><dd id="sdCmp">–</dd><dt>Last start</dt><dd id="sdLast">–</dd></dl>
+  <div class="row"><button class="sec" type="button" id="sdBtn" data-lock="b">Switch on</button><span class="note" id="sdMsg"></span></div>
+  <p class="note why">With one antenna the program takes the first metres after it starts as forward: a tractor that backs out of the shed first is turned round on the map. This test feels with the IMU's accelerometer which way the tractor speeds up at each start from standstill (3 s still, then drive off), and with two antennas compares it with their answer. It only measures: nothing goes to the program. A TM171 needs its raw data output, switched on here for the session only (never saved; the TX5 wire is needed). Off by definition.</p>
+ </div>
 </div>
 </section>
 
@@ -475,17 +534,19 @@ p.chk{text-align:right;margin:4px 0 0}
  <div class="row"><button class="act" id="ghInstall" data-lock="m" disabled>Install from GitHub</button><label class="sec" id="fileBtn" data-lock="m">Install from a file…<input type="file" id="hexFile" accept=".hex" class="hidden"></label></div>
  <progress id="prog" max="100" value="0" class="hidden"></progress>
  <p id="fwMsg" class="note"></p>
- <p class="note">Only with autosteer off and the tractor stopped (on a bench: simulator mode or no WAS). The file is checked before it replaces the firmware; if anything fails, the current one keeps running. In the last seconds <b>do not switch the power off</b>. The settings are kept. Install from GitHub needs internet on this device (tablet, phone, PC): the Teensy gets the file from it. Going back needs no file or internet (also from the XIAO page).</p>
+ <p class="note">Only with autosteer off and the tractor stopped. In the last seconds <b>do not switch the power off</b>.</p>
+ <p class="note why">On a bench: simulator mode or no WAS. The file is checked before it replaces the firmware; if anything fails, the current one keeps running. The settings are kept. Install from GitHub needs internet on this device (tablet, phone, PC): the Teensy gets the file from it. Going back needs no file or internet (also from the XIAO page).</p>
  <div class="foot"><button class="sec" id="revert" data-lock="m" disabled>Go back to the previous firmware</button></div></div>
 <div class="card"><h2>This Teensy</h2>
  <dl><dt>Board</dt><dd id="target">–</dd><dt>Processor</dt><dd id="cpu">–</dd><dt>Last start</dt><dd id="bootWhy">–</dd><dt>Watchdog</dt><dd id="wdt">–</dd></dl>
  <div class="foot"><button class="danger" id="reboot">Restart Teensy</button></div></div>
 <div class="card"><h2>Report for an analysis</h2>
- <p class="note">Puts the status, the messages, the settings, the GPS receiver and the Teensy's inner workings in one file, to send when something goes wrong. The file is downloaded by this browser.</p>
+ <p class="note why">Puts the status, the messages, the settings, the GPS receiver and the Teensy's inner workings in one file, to send when something goes wrong. The file is downloaded by this browser.</p>
  <div class="row"><button class="sec" type="button" id="dumpBtn">Download the report</button><span id="dumpMsg" class="note"></span></div>
 </div>
 </div>
 </section>
+<p class="note" style="margin:14px 0 0">What everything on this page does, with pictures: <a href="https://renatorgr.github.io/AgOpenWeb-Fork-Doc/modules/steer-module-page/" target="_blank" rel="noopener">the guide</a> (needs internet).</p>
 </main>
 <div id="ask" class="ask" hidden><div class="askBox" id="askBox" role="dialog" aria-modal="true" aria-labelledby="askText"><h3 id="askTitle" hidden></h3><dl id="askRows" hidden></dl><p id="askVerdict" class="verdict" hidden></p><p id="askText"></p><label id="askForce" class="opt" hidden><input type="checkbox" id="askForceIn"><span id="askForceT"></span></label><label id="askPwL" for="askIn" hidden></label><input id="askIn" type="password" autocomplete="current-password" hidden><div class="askBtns"><button type="button" class="sec" id="askNo">Cancel</button><button type="button" class="act" id="askYes">OK</button></div></div></div>
 <script>
@@ -540,6 +601,16 @@ const NO_TEMP="not reported";   // a temperature the device does not give: the s
 function set(id,txt,cls){const e=$(id);if(!e)return;e.textContent=txt;e.classList.remove("ok","warn","bad");if(cls)e.classList.add(cls);}
 // a value with a link after it (the XIAO's page, the module's page at its real IP): url "" = text only
 function setLink(id,txt,url,cls){set(id,txt,cls);if(!url)return;const e=$(id),a=document.createElement("a");a.href=url;a.textContent=url;e.appendChild(document.createTextNode(txt?" · ":""));e.appendChild(a);}
+/* the roll check (zRollCheck.ino): phase 0 which way the IMU's roll counts, 1 the normal difference, 2 checking, 3 not possible */
+function rckShow(k){
+ for(const id of ["rckT","rck","rckRow"])$(id).classList.toggle("hidden",!k);
+ if(!k)return;
+ const wait=k.ago<0||k.ago>10?" · waiting: RTK fixed, IMU sending, below 20 km/h, not turning":"";
+ if(k.phase===0)set("rck","learning 1 of 2, which way the IMU's roll counts: "+k.n+" s (at least "+k.need+" s, with some side slope)"+wait,"");
+ else if(k.phase===1)set("rck","learning 2 of 2, the normal difference: "+k.n+" of "+k.need+" s"+wait,"");
+ else if(k.phase===3)set("rck","not possible: the IMU's roll and the antennas' do not follow each other (antennas one behind the other?). Off until Learn again or a restart.","warn");
+ else if(k.warn)set("rck","IMU "+fmt(Math.abs(k.dev),1,"°")+" away from the antennas: the AiO box or an antenna has moved"+wait,"bad");
+ else set("rck","OK"+(k.dev!==undefined?", "+fmt(k.dev,1,"°")+" from the normal":"")+" (antennas − IMU "+fmt(k.ref,2,"°")+(k.saved?", saved":"")+")"+wait,"ok");}
 function pill(id,txt,cls){const e=$(id);e.textContent="";const s=document.createElement("span");s.className="pill "+(cls||"");s.textContent=txt;e.appendChild(s);}
 async function getJ(u,o){const r=await fetch(u,Object.assign({cache:"no-store"},o||{}));let j={};try{j=await r.json();}catch(e){}if(!r.ok&&!j.error)j.error="HTTP "+r.status;return j;}
 // The dot: red = no answer from the module; orange = it answers, but no program (AgOpenWeb / AgOpenGPS) talks to it
@@ -547,12 +618,14 @@ async function getJ(u,o){const r=await fetch(u,Object.assign({cache:"no-store"},
 function setOnline(v,prog){online=v;const d=$("dot");d.className="dot"+(v?(prog?" on":" warn"):"");
  d.title=v?(prog?"The module answers and the program talks to it":"The module answers, but no program talks to it"):"No answer from the module";}
 function dur(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+" h "+m+" min":m?m+" min "+(s%60)+" s":s+" s";}
-const OFF={keya:"Keya: wheel turned by hand",keyafault:"Keya motor fault",angle:"wheel angle above 50°",fast:"speed above the maximum",keyalost:"Keya not responding",wasjump:"WAS jump (plug or wire?)",stuck:"wheels did not follow (WAS plug?)",wastest:"WAS did not follow the test push (plug?)",switch:"steer switch",button:"steer button",pressure:"pressure kickout",current:"current kickout",encoder:"wheel encoder",was:"WAS fault",silent:"the program stopped sending",program:"by the program (its screen says why: its button, boundary, speed, RTK)",speed:"speed below 0.1 km/h",other:"other"};
+const OFF={keya:"Keya: wheel turned by hand",keyafault:"Keya motor fault",angle:"wheel angle above 50°",fast:"speed above the maximum",keyalost:"Keya not responding",wasjump:"WAS jump (plug or wire?)",stuck:"wheels did not follow (WAS plug?)",wastest:"WAS did not follow the test push (plug?)",keyazero:"Keya wheel zero not known (no WAS)",wheelimu:"wheel IMU",tractor:"the tractor's own steering",switch:"steer switch",button:"steer button",pressure:"pressure kickout",current:"current kickout",encoder:"wheel encoder",was:"WAS fault",silent:"the program stopped sending",program:"by the program (its screen says why: its button, boundary, speed, RTK)",speed:"speed below 0.1 km/h",other:"other"};
 const BW={power:"power on (or button / USB)",upload:"programming",restart:"restart requested (page, update or program)",watchdog:"watchdog (the firmware stopped)",crash:"firmware fault","crash-wdt":"firmware fault, restarted by the watchdog",temp:"high temperature",other:"other",unknown:"other"};
 const WHYF={1:"no RELPOSNED from the second F9P (GPS2 port: UART1 at 460800, UBX-NAV-RELPOSNED on)",2:"the RELPOSNED does not come with the GGA",3:"the second F9P has no RTK fixed solution between the antennas",4:"empty heading"};
 const WHY={1:"no HPR from the receiver (single antenna, or HPR off in the UM982)",2:"the HPR does not arrive with the GGA",3:"the UM982 has no heading solution from its two antennas",4:"empty heading in the HPR"};
 
 const ago=s=>(dur(s)+" ago");
+/* the wheel IMU's four steps to a known angle, and the states that mean a fault in each (zWheelImu.ino WimuState) */
+const WIMU=[["node on the CAN bus",["lost","nodeImu"]],["tractor's own IMU",["noTractorImu","tractorSign"]],["drive a turn",["flat","notWheel","swapped"]],["drive straight 5 m",["backwards"]]];
 
 // ---- light / dark: the device's setting until the header button is used, then this browser's choice
 function themeNow(){return document.documentElement.dataset.theme||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");}
@@ -591,13 +664,14 @@ function render(s){
  $("hdr").textContent=(s.fw.lastIndexOf(" ")>0?s.fw.slice(0,s.fw.lastIndexOf(" ")):s.fw)+" · "+s.ip;
  /* implement mode (README "Implement mode"): a GPS on an implement, never a steer module */
  {const im=s.impl||{},n=$("implNote");let t="";
-  document.body.classList.toggle("impl",!!im.on);   /* .noImpl: no steering cards, no program sentences */
+  document.body.classList.toggle("impl",!!im.on);   /* .noImpl: no steering cards, no CAN tab, no program sentences */
+  if(im.on&&tab==="can")show("status");
   /* the role in the title and the browser tab, with the module's name: two boards open side by side, or a phone (no .sub line);
      "connecting…" in both until the module first answers (the role is only known from it), then its last role while it is silent */
   const role=im.on?"Implement":"Tractor";$("ttl").textContent="Teensy · "+role;
   document.title=TITLE_PRE+"Teensy · "+role+(s.net&&s.net.mdns?" · "+s.net.mdns:"");
   if(im.on){
-   t="Implement mode: this module is a GPS on an implement. Its positions go to UDP "+im.port+(im.to?" at "+im.to:"")+", "+im.rate+" a second ("+im.sent+" so far), where renatorgr/AgOpenWeb reads them (Network IO > Implement GPS), never as the tractor's GPS (9999); it answers no hello and never steers.";
+   t="Implement mode: this module is a GPS on an implement. Its positions go to UDP "+im.port+(im.to?" at "+im.to:"")+", at "+im.rate+" Hz ("+im.sent+" so far), where renatorgr/AgOpenWeb reads them (Network IO > Implement GPS), never as the tractor's GPS (9999); it answers no hello and never steers.";
    if(im.work!==undefined)t+=" WORK input (AmpSeal pin 9): "+(im.work?"closed to ground, sent as W1":"open, sent as W0")+" at the end of each position; changed "+im.workCh+(im.workCh===1?" time":" times")+" since start-up.";
    if(!im.next)t+=" Tractor saved: it takes effect when the module restarts.";}
   else if(im.next)t="Implement mode saved: it takes effect when the module restarts. Until then this is the tractor's steer module.";
@@ -616,13 +690,14 @@ function render(s){
  const f9=d.src==="f9p"||(!d.src&&!!f2&&f2.on);
  // one antenna (F9P / X20P alone, UM980 / UM981, UM982 set to one): no card. A receiver not identified yet (the first seconds
  // after a start or a restart, before its VERSIONA / UBX-MON-VER answer) has none either, unless a second F9P or an HPR says two
- $("dualCard").classList.toggle("hidden",!!g.single||!(g.rxKind||f9||d.hpr));
+ for(const id of ["dualCard","dualSet"])$(id).classList.toggle("hidden",!!g.single||!(g.rxKind||f9||d.hpr));   /* on Status, and its settings */
  set("dualHdg",d.ok?Number(d.heading).toFixed(2)+"°":"–",d.ok?"ok":"");
  if(d.ok)pill("dualState",d.qf===4?"OK (fixed)":"OK (float)","ok");
  else if(!d.hpr)pill("dualState",(f9?"no RELPOSNED":"no HPR"),"warn");
  else pill("dualState","no heading","bad");
  set("dualSrc",f9?"second F9P (RELPOSNED)":d.src?"UM982 (HPR)":"–");
  set("qf",d.hpr?String(d.lastQf):"–");set("antRoll",d.hpr?fmt(d.antRoll,2,"°"):"–");
+ rckShow(d.rck);
  set("dualBase",f9&&f2&&f2.frames?fmt(f2.baseline,1," cm")+" · carrSoln "+(f2.carr===2?"fixed":f2.carr===1?"float":"no solution"):"–",f9&&f2&&f2.frames&&f2.carr!==2?"warn":"");
  const W=f9?WHYF:WHY,nmeaOnly=!!(f9&&f2&&f2.nmea&&!f2.frames);   /* the F9P sends NMEA: not set up as the second F9P */
  const fd=f9&&f2&&d.why===3?(f2.refMiss?"The second F9P gets no corrections from the first one (refPosMiss / refObsMiss): the RTCM from the first F9P's UART2 to the second one's. See both receiver checks on the GPS tab (RTCM out on the first, in on the second).\n":(f2.carr===2&&!f2.headingValid)?"RTK fixed, but the F9P flags its heading as not valid (relPosHeadingValid 0): antennas too close, or the same antenna twice?\n":""):"";
@@ -655,8 +730,11 @@ function render(s){
   set("tmQos2",qq?qt:miss?(off?"not sent: Status output is off in the TM171 settings":"not received from the TM171"):"–",qq?qc:miss?"warn":"");}
  {const tm=t.type==="TM171",busy=["starting","running","finishing"].includes(t.calib),inst=t.calibKind==="install";
   for(const id of ["tmCalT","tmCal","tmSetupT","tmSetup","tmGo","tmCalRow","tmInstRow","tmCalCard","tmSetCard","imuWire"])$(id).classList.toggle("hidden",!tm);
-  $("imuNone").classList.toggle("hidden",tm);set("imuNone",t.type?t.type+": nothing to set up here.":"No IMU found.");
+  const sd=t.sdir&&t.sdir.can?t.sdir:null;   /* the start direction test (zStartDir.ino): a TM171 or an LSM6DSK320X */
+  $("sdCard").classList.toggle("hidden",!sd);if(sd)renderSdir(sd,!!(s.steer&&s.steer.active));
+  $("imuNone").classList.toggle("hidden",tm||!!sd);set("imuNone",t.type?t.type+": nothing to set up here.":"No IMU found.");
   set("imuType2",t.type?t.type+" · "+t.port:"none");pill("tmState2",t.ok?"OK":t.seen?"no data":"not detected",t.ok?"ok":"bad");
+  if(tm||sd)$("navImu").classList.remove("hidden");   /* only a TM171 has something to set up on that tab (and the start direction test an LSM6DSK320X); Status shows any IMU, and a missing one */
   if(tm&&t.set)renderTmSet(t.set);
   const noWire=tm&&t.set&&t.set.noWire,why=tm&&t.set?t.set.setupWhy:"",fixed=tm&&t.set&&!why&&t.set.fixAgo>=0&&t.set.fixAgo<120;
   $("tmFixRow").classList.toggle("hidden",!(why||noWire||fixed));
@@ -681,12 +759,15 @@ function render(s){
  const st=s.steer;
  set("was",fmt(st.was,1,"°"));set("setp",fmt(st.set,1,"°"));set("pwm",String(st.pwm));
  set("lineDist",lineText(st.line));
- set("loopHz",st.loopMs?Math.round(1000/st.loopMs)+" Hz"+(st.loopHz?" · "+st.loopHz+"/s":""):"–",st.loopMs&&st.loopHz&&st.loopHz<Math.round(1000/st.loopMs)-2?"warn":"");
+ set("loopHz",st.loopMs?Math.round(1000/st.loopMs)+" Hz"+(st.loopHz?" · measured "+st.loopHz+" Hz":""):"–",st.loopMs&&st.loopHz&&st.loopHz<Math.round(1000/st.loopMs)-2?"warn":"");
  pill("active",(st.active?"steering":"off"),st.active?"ok":"");
  set("sw",(st.switchOn?"on":"off"));set("aogKmh",fmt(st.aogKmh,1," km/h"));
  // WAS check, kickout sensor, why it went off, the steering settings, warnings at the top
  const sc=s.steerCfg,b=s.boot;
- if(st.wasless)set("wasV","no WAS: angle from the Keya position");
+ const tc=st.tractor,tu=!!(tc&&tc.used);   /* a tractor steered through its own CAN bus (zTractorCan.ino); used: false with a Keya, or on an implement */
+ if(tu)set("wasV","not used: the tractor's own steering gives the angle"+(st.adc?" · reads "+fmt(st.wasV,2," V"):""));
+ else if(st.imuWas)set("wasV","not used: the wheel IMU gives the angle"+(st.adc?" · reads "+fmt(st.wasV,2," V"):""));
+ else if(st.wasless)set("wasV","no WAS: angle from the Keya position");
  else if(!st.adc)set("wasV","no ADS1115","bad");
  else{const neg=st.wasOut&&sc&&!sc.singleWas&&st.wasV<-0.5;   // differential input, WAS_H under WAS_L: nothing on pin 3
   set("wasV",fmt(st.wasV,2," V")+" · "+st.wasRaw+(neg?" · negative on the differential input: nothing on pin 3? Choose Single in the program":st.wasOut?" · "+"out of range":"")+(!st.wasCheck?" · "+"check off":"")+(st.wasZero?" · "+"angle sent: 0°":"")+(st.wasJump?" · "+"jumped "+fmt(st.wasJumpDeg,0,"°"):st.wasTest?" · "+"test push at the next engage":"")+(st.wasStep>=0.1?" · "+"fastest change "+fmt(st.wasStep,1,"°")+" in 0.15 s":""),st.wasOut||st.wasJump?"bad":st.wasTest||!st.wasCheck?"warn":"");}
@@ -694,14 +775,53 @@ function render(s){
  set("sensT",(st.sensor==="current"?(st.motor==="Keya"?"Keya current":"Current sensor"):"Pressure sensor"));
  set("sens",pct255(st.sensorV)+(kyA?" · "+amps255(st.sensorV)+" (limit "+amps255(st.kick)+")":""),st.sensor&&st.sensorV>=st.kick?"bad":"");   // the value read; the cut is in the steering settings card
  let ot="–";
- if(st.off){ot=(OFF[st.off]||st.off);if(st.off==="current"&&st.motor==="Keya")ot="Keya current kickout ("+amps255(st.offVal)+" / "+amps255(st.kick)+")";else if(st.off==="pressure"||st.off==="current")ot+=" ("+pct255(st.offVal)+" / "+pct255(st.kick)+")";else if(st.off==="keya")ot+=" ("+st.offVal+" rpm)";else if(st.off==="keyafault")ot+=" (0x"+(st.offVal>>>0).toString(16).toUpperCase().padStart(4,"0")+")";else if(st.off==="angle")ot+=" ("+st.offVal+"°)";else if(st.off==="fast")ot+=" ("+st.offVal+" km/h)";else if(st.off==="encoder")ot+=" ("+st.offVal+" pulses"+")";else if(st.off==="wasjump")ot+=" ("+st.offVal+"°)";else if(st.off==="stuck"||st.off==="wastest")ot+=" (PWM "+st.offVal+")";if(st.offAgo>=0)ot+=" ("+ago(st.offAgo)+")";}
- set("off",ot,st.off==="keyafault"?"bad":["pressure","current","encoder","was","silent","keya","angle","fast","keyalost","wasjump","stuck","wastest"].includes(st.off)?"warn":"");
+ if(st.off){ot=(OFF[st.off]||st.off);if(st.off==="current"&&st.motor==="Keya")ot="Keya current kickout ("+amps255(st.offVal)+" / "+amps255(st.kick)+")";else if(st.off==="pressure"||st.off==="current")ot+=" ("+pct255(st.offVal)+" / "+pct255(st.kick)+")";else if(st.off==="keya")ot+=" ("+st.offVal+" rpm)";else if(st.off==="keyafault")ot+=" (0x"+(st.offVal>>>0).toString(16).toUpperCase().padStart(4,"0")+")";else if(st.off==="angle")ot+=" ("+st.offVal+"°)";else if(st.off==="fast")ot+=" ("+st.offVal+" km/h)";else if(st.off==="encoder")ot+=" ("+st.offVal+" pulses"+")";else if(st.off==="wasjump")ot+=" ("+st.offVal+"°)";else if(st.off==="wheelimu"||st.off==="tractor")ot=st.offTxt||ot;else if(st.off==="stuck")ot=(st.offTxt||ot)+" (PWM "+st.offVal+")";else if(st.off==="wastest")ot+=" (PWM "+st.offVal+")";if(st.offAgo>=0)ot+=" ("+ago(st.offAgo)+")";}
+ set("off",ot,st.off==="keyafault"?"bad":["pressure","current","encoder","was","silent","keya","angle","fast","keyalost","wasjump","stuck","wastest","keyazero","wheelimu","tractor"].includes(st.off)?"warn":"");
  set("hwMsg",b&&b.hwMsg?b.hwMsg:"–");
  const k=st.keya;
- if(!k||!k.found){set("keya","not detected");set("gpsWas","–");}
+ for(const id of ["gpsWasT","gpsWas"])$(id).classList.toggle("hidden",!k||!k.found);
+ if(!k||!k.found)set("keya","not detected");
  else{const live=k.ago>=0&&k.ago<1000;
   set("keya",(k.lost?"NOT RESPONDING"+" · ":live?"":"no heartbeat"+" · ")+(k.lostCount?"lost "+k.lostCount+"× · ":"")+"position "+k.pos+" · "+"current "+(k.amps===undefined?k.current+" A":fmt(k.amps,1," A"))+" · "+"slip "+fmt(k.slip,0," rpm")+(k.faults?" · "+k.faults:""),k.faults||!live?"bad":"");
   set("gpsWas",k.gpsWasOk?fmt(k.gpsWas,1,"°"):"only above 1 km/h, with a heading");}
+ const z=k&&k.found?k.zero:null,zs=!!(st.wasless&&z&&!(s.impl&&s.impl.on));   /* a Keya without a WAS: its wheel zero (zKeyaZero.ino) */
+ for(const i of ["kzT","kz","kzRow"])$(i).classList.toggle("hidden",!zs);
+ if(zs){
+  const W={slow:"drive forward above 2.5 km/h",reverse:"reversing: drive forward",heading:"no heading that turns yet (dual heading or IMU)",turning:"turning: drive straight",moving:"the steering wheel moved: hold it still",invert:"Invert WAS is on in the program: only the button sets it",driving:"driving straight: "+fmt(z.fill,1," m")+" of "+fmt(z.need,0," m")};
+  if(z.known)set("kz",(z.how===2?"set on this page ":"found driving straight ")+ago(z.ago)+" · followed "+fmt(z.moved,1,"°")+" since"+" · GPS − Keya "+fmt(z.err,1,"°")+(z.forgot?" · forgotten "+z.forgot+"× (Keya heartbeat lost)":""),z.block?"warn":"ok");
+  else set("kz","NOT KNOWN: autosteer blocked · "+(W[z.wait]||z.wait),"bad");}
+ const cb=st.can;   /* the CAN bus in short (zCanMonitor.ino), for the CAN tab */
+ if(cb){set("canState",cb.hz>0?"traffic":"silent",cb.hz>0?"ok":"warn");set("canHz",cb.hz+" Hz · "+cb.frames+" since start-up or Clear");set("canIds",String(cb.ids));
+  set("canKeya",!k||!k.found?"not heard":k.lost?"NOT RESPONDING":"heard · "+(st.wasless?"the wheel angle too (no WAS)":st.imuWas?"steers with the wheel IMU":"steers with the WAS"),k&&k.lost?"bad":"");
+  set("canWimu",!st.wimu||!st.wimu.heard?"not heard":st.wimu.lost?"LOST":st.imuWas?"heard · gives the wheel angle":"heard (test only)",st.imuWas&&(!st.wimu||!st.wimu.heard||st.wimu.lost)?"bad":"");}
+ /* the CAN tab from the first frame heard, or with something chosen that comes over it; then it stays: a bus gone silent is a fault to look at */
+ if(cb&&cb.ids||k&&k.found||st.tractor||st.imuWas)$("navCan").classList.remove("hidden");
+ const w=st.wimu;   /* the wheel IMU node on the CAN bus (zWheelImu.ino): a test, or the wheel angle sensor (st.imuWas) */
+ $("wimuCard").classList.toggle("hidden",!w||!w.heard||!!w.impl);
+ if(w&&w.heard&&!w.impl){
+  const has=!!w.known;   /* the zero learned at least once since the sums were last forgotten */
+  set("wimuAng",has?fmt(w.angle,1,"°"):"–",has&&!w.ok?"warn":"");
+  const iw=!!st.imuWas,cmp=!iw||!!w.wasOk;   /* steering by it: a WAS still fitted is read to compare, without one the input reads anything */
+  $("wimuTest").classList.toggle("hidden",iw);
+  $("wimuUse").textContent=iw?"Autosteer steers by this angle, not by the WAS (Settings, Steering).":"Test only: this angle is not used to steer (Settings, Steering, Wheel angle from).";
+  set("wimuWas",!iw?fmt(st.was,1,"°"):w.wasOk?fmt(w.was,1,"°")+" (not used)":"none, or out of range");
+  set("wimuDiff",w.ok&&cmp?fmt(w.diff,1,"°"):"–",w.ok&&cmp&&Math.abs(w.diff)>2?"warn":"");
+  const done=[!w.lost&&w.state!=="nodeImu",!["tractorImu","noTractorImu","tractorSign"].includes(w.state),!!w.fit,!!w.ok],now=done.indexOf(false),fault=now>=0&&WIMU.some(x=>x[1].includes(w.state));
+  $("wimuSteps").textContent=WIMU.map((x,i)=>(now<0||i<now?"✓ ":i>now?"○ ":fault?"✗ ":"▸ ")+x[0]).join("\n");$("wimuSteps").classList.toggle("hidden",now<0);
+  set("wimuState",w.state==="nodeImu"&&(w.src===0||w.src===2)?"the node's "+(w.src?"BNO085":"TM171")+" sends nothing (its wire or power?)":w.state==="nodeImu"&&w.src===1?"the node's IMU chip sends nothing":(w.text||"ready"+(iw?"":" (test only)"))+(w.odd?" · did not match the GPS "+w.odd+"×":""),w.state==="ready"?"ok":fault?"bad":"warn");
+  set("wimuRef",w.refOk?fmt(w.ref,1,"°"):"only forward above 2 km/h, under 15°");
+  set("wimuZero",has?fmt(w.zero,2,"°")+" · learned "+dur(w.zeroS):"–");
+  const ks=(k,s)=>s?fmt(k,3)+" ("+dur(s)+")":"–";
+  set("wimuScale",!w.kLs&&!w.kRs?"not learned yet":ks(w.kL,w.kLs)+" / "+ks(w.kR,w.kRs));
+  set("wimuDrift",!w.dN?"not measured yet":fmt(w.dL,2,"°")+" / "+fmt(w.dR,2,"°")+" per 360° turned · from "+w.dN+(w.dN===1?" turn":" turns"));
+  const hz=w.ver!==undefined&&w.infoAgo<3000;   /* its health frame (at 1 Hz): only a fresh one is shown as now */
+  set("wimuNode",(w.lost?"LOST · ":"")+w.fps+" Hz"+(w.missed?" · "+w.missed+" missed":"")+(w.lostN?" · lost "+w.lostN+"×":"")+(w.jumps?" · "+w.jumps+" jumps":"")+(hz?" · node v"+w.ver+(w.txFail?" · not sent: "+w.txFail+" Hz":""):w.ver!==undefined?" · its last health frame "+ago(Math.round(w.infoAgo/1000)):""),w.lost?"bad":w.fps<40||(w.ver!==undefined&&!hz)?"warn":"");
+  /* its IMU (byte 7 of the node's frames): only a TM171 has a QoS figure */
+  const chip=w.src===1,imu=[chip?"the board's chip (LSM6DSK320X)":w.src===0?"a TM171":w.src===2?"a BNO085":"not known yet"];
+  if(hz)imu.push(w.imuHz+" Hz");
+  if(w.src===0)imu.push("QoS "+(w.qos>5?"–":w.qos+" of 5"));
+  if(hz&&w.imuBad)imu.push(w.imuBad+(chip?" bad readings":" bad frames"));
+  set("wimuImu",imu.join(" · "),hz&&w.imuHz<50?"warn":"");}
  if(sc){
   set("scGot",sc.got252>=0?ago(sc.got252):"not yet (saved in the Teensy)");
   set("scKp",String(sc.kp));set("scHi",String(sc.hiPwm));set("scMin",String(sc.minPwm));set("scLow",String(sc.lowPwm));
@@ -724,10 +844,16 @@ function render(s){
  const al=[],impl=!!(s.impl&&s.impl.on);   /* an implement's GPS: no warnings about steering or the program's simulator */
  if(impl){}
  else if(!st.adc)al.push("ADS1115 not found: no WAS reading, autosteer is off.");
- else if(st.wasBlock)al.push(sc&&!sc.singleWas&&st.wasV<-0.5?"Autosteer blocked: WAS "+fmt(st.wasV,2," V")+" on the differential input. A negative reading means nothing is wired to WAS_L (AmpSeal pin 3): a 3-wire sensor needs the program's A/D converter set to Single (AutoSteer, Hardware), or its ground wired to pin 3 too. The steering wheel works as usual.":("Autosteer blocked: WAS fault ("+fmt(st.wasV,2," V")+"). The steering wheel works as usual. Check the sensor, its wire and its plug."));
+ else if(st.wasBlock)al.push(sc&&!sc.singleWas&&st.wasV<-0.5?"Autosteer blocked: WAS "+fmt(st.wasV,2," V")+" on the differential input. A negative reading means nothing is wired to WAS_L (AmpSeal pin 3): a 3-wire sensor needs the program's A/D converter set to Single (AutoSteer, Hardware), or its ground wired to pin 3 too. The steering wheel works as usual.":("Autosteer blocked: WAS fault ("+fmt(st.wasV,2," V")+"). The steering wheel works as usual. Check the sensor, its wire and its plug."+(st.wimu&&st.wimu.heard&&!st.wimu.lost?" Or steer by the wheel IMU, heard on the CAN bus: Settings, Steering, Wheel angle from.":"")));
  if(!impl&&st.adc&&!st.wasBlock&&st.wasJump)al.push("Autosteer blocked: the WAS angle jumped "+fmt(st.wasJumpDeg,0,"°")+", faster than wheels turn. A plug coming out or a broken wire reads a voltage that looks normal. Check the WAS plug and wire. The block ends 3 s after the last jump (with a steer switch, once it is off); then the next engage starts with a short test push, and autosteer steers on only if the wheel angle follows it. The steering wheel works as usual.");
  if(!impl&&st.adc&&!st.wasBlock&&!st.wasJump&&st.wasTest)al.push("The WAS angle jumped "+fmt(st.wasJumpDeg,0,"°")+" and has not been checked since: the next engage starts with a short, gentle test push, and autosteer steers on only if the wheel angle follows it (else it goes off again, and the next engage tests again). Check the WAS plug first.");
  if(!impl&&st.keyaBlock)al.push(st.keyaLost?"Autosteer blocked: the Keya motor does not answer on the CAN bus. Check the CAN cable, its plug and the motor's power.":"Keya answers again: turn the steer switch off and on to engage autosteer.");
+ if(!impl&&st.kzBlock&&!st.keyaBlock)al.push(st.kzKnown?"Keya wheel zero found: turn the steer switch off and on to engage autosteer.":"Autosteer blocked: the Keya's wheel zero is not known yet (a Keya without a WAS: the program's WAS on Differential). Drive straight, forward, above 2.5 km/h for 5 m, or stop with the wheels straight and press \"The wheels are straight now\" (Status, Steering card).");
+ if(!impl&&tu&&tc.block)al.push(tc.why?"Autosteer blocked: "+tc.why+" ("+tc.name+"). The steering wheel works as usual. The CAN tab shows what is heard.":"The tractor's steering is ready: turn the steer switch off and on, or press the tractor's steer button, to engage autosteer.");
+ if(!impl&&st.imuBlock)al.push(st.imuWhy?"Autosteer blocked, the wheel angle is not known: "+st.imuWhy+". The steering wheel works as usual.":"The wheel IMU's angle is known: turn the steer switch off and on to engage autosteer.");
+ if(!impl&&s.dual&&s.dual.rck&&s.dual.rck.warn)al.push("Roll check: the IMU's roll is "+fmt(Math.abs(s.dual.rck.dev),1,"°")+" away from the antennas' roll. The AiO box (the IMU) or an antenna has moved: the roll sent to the program is off by about that much, so on side slopes the tractor runs to one side. Put it back; after a planned move, zero the roll in the program again and press Learn the roll check again (Dual-antenna heading).");
+ if(!impl&&st.kickRest)al.push("Autosteer cannot come on: the "+(st.sensor==="pressure"?"pressure":"current")+" sensor reads "+pct255(st.sensorV)+" with autosteer off, above its limit ("+pct255(st.kick)+"). No sensor fitted? Untick it in the program's steer settings. With one fitted, its limit is too low.");
+ if(!impl&&s.dual&&s.dual.f9p2&&s.dual.f9p2.wrongPort)al.push("The GPS receiver is on the GPS2 port and nothing arrives on the GPS port: AgOpenWeb gets no position. Move its plug to the GPS port (GPS2 is for a second F9P or a XIAO).");
  if(s.tm&&s.tm.frozen)al.push("IMU frozen: its roll and heading have not changed for 3 s while driving. Check the IMU (power, cable; restart the module). The roll sent to the program is stale."+(s.tm.frozenN>1?" ("+s.tm.frozenN+"× since start-up)":""));
  if(s.net&&s.net.twoSources)al.push("Corrections from the radio AND from the network (NTRIP) at once: the receiver gets two bases. Switch NTRIP off in AgOpenWeb while the radio base works.");
  if(s.rxPass)al.push("Receiver bridge on (GPS tab): steering off, no GPS to the program. Stop it there when the update is done; it ends by itself after 15 min with nothing from the PC.");
@@ -751,11 +877,13 @@ function render(s){
  pill("link",n.link?"connected":"unplugged",n.link?"ok":"bad");
  const hn=n.host==="AgOpenWeb"||n.host==="AgOpenGPS"?n.host:"";
  pill("aog",!n.aog?"no communication":n.hostBoth?"two programs":hn?hn+" · "+"talking":"talking",!n.aog||n.hostBoth?"warn":"ok");set("aogIp",n.aog?n.aogIp+(n.aogWifi?" · "+"on the XIAO's WiFi":""):"–");set("mdns",n.mdns||"–");
- const viaMod=!!n.rtcmByModule;set("rtcmT",viaMod?"Radio, via the tractor's module":"NTRIP (program)");
- set("rtcmFrom",!n.rtcmFrom?"–":viaMod?"the tractor's module "+n.rtcmFrom+" (its radio's)":"the program "+n.rtcmFrom+(n.rtcmViaXiao?" (on the XIAO's WiFi)":""));
+ const viaMod=!!n.rtcmByModule;set("rtcmT",viaMod?"Radio, via the tractor":"NTRIP (program)");
+ set("rtcmFrom",!n.rtcmFrom?"–":viaMod?"the tractor's module "+n.rtcmFrom:"the program "+n.rtcmFrom+(n.rtcmViaXiao?" (on the XIAO's WiFi)":""));
  pill("rtcm",(n.rtcm?"arriving":"stopped"),n.rtcm?"ok":"warn");set("rtcmKB",n.rtcmKB.toFixed(0)+" kB"+(n.rtcm?" · "+n.rtcmBps+" B/s":""));
  set("rtcmMsg",n.rtcmOk+" · "+n.rtcmBad+" "+"with errors",n.rtcmBad?"warn":"");set("rtcmTypes",n.rtcmTypes||"–");
  pill("radio",(n.radio?"arriving":n.radioKB>0?"stopped":"nothing received"),n.radio?"ok":n.radioKB>0?"warn":"");
+  /* its other rows once it has received something: most tractors have no radio */
+ {const rd=n.radioKB>0||n.radioOk>0||n.radioBad>0;for(const e of document.querySelectorAll(".rdRow"))e.classList.toggle("hidden",!rd);}
  set("radioKB",n.radioKB.toFixed(0)+" kB"+(n.radio?" · "+n.radioBps+" B/s":""));
  set("radioMsg",n.radioOk+" · "+n.radioBad+" "+"with errors",n.radioBad?"warn":"");set("radioTypes",n.radioTypes||"–");
  set("share",(n.share==="on"?"yes · "+n.shareOk+" messages · "+n.shareBps+" B/s":n.share==="held"?"no: NTRIP arrives too (two bases)":n.shareOk>0?"stopped · "+n.shareOk+" messages":"–")
@@ -771,11 +899,11 @@ function render(s){
  $("sent").textContent=s.out.lines.length?s.out.lines.join("\n"):"–";
  const x=s.xiao;
  if(x){
-  const xs=x.port===2?["GPS2 port: second F9P",""]:x.port===1?["GPS2 port off",""]:!x.on?["bridge off",""]:x.det?["connected","ok"]:x.hellos?["no hello","bad"]
-   :s.up<10?["waiting for its hello…",""]:["not detected",""];   /* the XIAO says hello every 2 s, and needs a few seconds to start after a power on */
-  set("xState",xs[0],xs[1]);
-  set("gps2Now",x.port===1?"ignored (off)":x.port===2?"a second F9P":x.det?"a XIAO ESP32":"nothing found yet");
-  $("xiaoCard").classList.toggle("dim",x.port===2||x.port===1);   /* the port has the second F9P, or is off: the card is greyed */
+  /* the card from the XIAO's first hello (one every 2 s), and it stays when the hellos stop; the GPS2 port card in Settings says what the port has */
+  $("xiaoCard").classList.toggle("hidden",x.port!==0||!x.hellos);
+  set("xState",x.det?"connected":"no hello",x.det?"ok":"bad");
+  set("gps2Now",x.port===1?"ignored (off)":x.port===2?"a second F9P":x.det?"a XIAO ESP32":x.hellos?"a XIAO ESP32, silent now":"nothing found yet");
+  $("g2Help").classList.toggle("hidden",x.port!==0||!!x.hellos||s.up<20);
   set("xHello",x.helloAgo<0?"never":ago(x.helloAgo));
   set("xTo",String(x.to));set("xFrom",String(x.from));set("xLast",x.lastPgn<0?"–":String(x.lastPgn));
   set("xCrc",String(x.crcErr),x.crcErr?"warn":"");set("xDrop",String(x.drop+x.cut),(x.drop+x.cut)?"warn":"");
@@ -795,10 +923,10 @@ function render(s){
    :"on · no program on the XIAO's WiFi",x.bridge===2?(x.brDrop?"warn":"ok"):"");
   // the XIAO program must be the one of this firmware version (same number): a new XIAO has to be programmed first
   const tv=s.fw.slice(s.fw.lastIndexOf(" ")+1),bins="https://github.com/renatorgr/Boards/tree/main/Firmware/v"+tv+"_AiO_WEB/v"+tv+"_XIAO_ESP32_bin";
+  $("g2Files").href=bins;
   let xn="",xnc="";
   if(x.port===0&&x.on&&xi&&xi.v&&xi.v!==tv){xn="The XIAO runs program "+xi.v+"; this firmware expects "+tv+". Update it on the XIAO's own page (its WiFi network, Firmware, Install from GitHub), or over USB-C with v"+tv+"_XIAO_ESP32C3_USB.bin / S3_USB.bin: ";xnc="warn";
    al.push("The XIAO runs program "+xi.v+", this firmware expects "+tv+": update it (see the XIAO card).");}
-  else if(x.port===0&&x.on&&!x.det&&!x.hellos&&s.up>20){xn="Nothing found on the GPS2 port (no XIAO hello, no GNSS data). A new XIAO has to be programmed first, over USB-C: v"+tv+"_XIAO_ESP32C3_USB.bin or v"+tv+"_XIAO_ESP32S3_USB.bin at address 0x0 (the README there says how). Already programmed: check its power and the wires XIAO D6 → Teensy RX2, D7 ← TX2: ";xnc="";}
   const xe=$("xNote");xe.textContent=xn;xe.className="note "+xnc+(xn?"":" hidden");
   if(xn){const a=document.createElement("a");a.href=bins;a.target="_blank";a.rel="noopener";a.textContent="the files on GitHub";xe.appendChild(a);xe.appendChild(document.createTextNode("."));}
  }
@@ -1003,6 +1131,25 @@ function renderTmSet(s){
  if(!$("tsMsg").dataset.err)set("tsMsg",m,cls);
  $("tsWrite").disabled=!s.valid||s.pending;$("tsAog").disabled=!s.valid;$("tsRead").disabled=!!s.pending;
  for(const e of $("tmSetDet").querySelectorAll("input,select"))e.disabled=!s.valid;}   /* nothing read: nothing to choose from */
+// the wheel IMU's last 5 minutes as one CSV file: /api/wimu gives the rows in pieces (zWheelImu.ino, zWeb.ino apiWimu)
+$("wimuCsv").addEventListener("click",async()=>{
+ const b=$("wimuCsv");b.disabled=true;set("wimuCsvNote","reading…");
+ try{let from=0,lost=0;const parts=[];
+  let cut=false;
+  for(let i=0;i<60;i++){const r=await fetch("/api/wimu?from="+from,{cache:"no-store"});if(!r.ok)throw new Error("HTTP "+r.status);
+   const t=await r.text(),nl=t.indexOf("\n"),next=nl>5?parseInt(t.slice(5,nl),10):NaN,body=nl<0?"":t.slice(nl+1);
+   if(isNaN(next))throw new Error("not the module's answer");
+   if(i>0&&next<from){cut=true;break;}   /* its rows end before the one asked for: the module restarted meanwhile */
+   if(body&&i>0){const first=parseInt(body,10);if(first>from)lost+=first-from;}   /* rows the module's 5 minutes let go of meanwhile */
+   if(body)parts.push(body);if(!body||!(next>from))break;from=next;}
+  const n=parts.join("").split("\n").filter(x=>x).length;
+  if(!n){set("wimuCsvNote","no rows yet","warn");return;}
+  const d=new Date(),p=x=>String(x).padStart(2,"0"),name="wheel-imu-"+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"-"+p(d.getHours())+p(d.getMinutes())+".csv";
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["row,time_ms,was_deg,imu_deg,gps_deg,set_deg,speed_kmh,zero_deg,flags\n"].concat(parts),{type:"text/csv"}));
+  a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  set("wimuCsvNote",n+" rows saved in Downloads ("+name+")"+(lost?" · "+lost+" rows missing: the module's history moved on while it was read":"")+(cut?" · cut short: the module restarted while it was read":""),lost||cut?"warn":"ok");
+ }catch(e){set("wimuCsvNote","not saved: "+e.message,"bad");}
+ finally{b.disabled=false;}});
 $("tsRead").addEventListener("click",()=>{tsSeen=null;delete $("tsMsg").dataset.err;tmCalPost("setread");});
 $("tsAog").addEventListener("click",()=>{tsFill({mag:0,gyroErr:1,selfAdapt:1,status:1,boot:0,accGain:350,magGain:100,odr:25});set("tsMsg","AgOpenGPS defaults loaded into the form (magnetometer off, GyroErrFilter 3.50, Self-Adapt 1.00, RPY + Status, 25 Hz, Auto boot). Click \"Write to TM171\" to apply.","warn");$("tsMsg").dataset.err="1";});
 $("tsWrite").addEventListener("click",async()=>{
@@ -1014,9 +1161,43 @@ $("tsWrite").addEventListener("click",async()=>{
  try{const j=await getJ("/api/imu",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:b});
   if(!j.ok){set("tsMsg","Error"+": "+ptErr(j.error),"bad");$("tsMsg").dataset.err="1";}else set("tsMsg","Sent. Reading back…","");}
  catch(e){set("tsMsg","Cannot reach the module.","bad");$("tsMsg").dataset.err="1";}});
+// The start direction test (zStartDir.ino): forward or reverse at a start, from the accelerometer; it only measures
+function renderSdir(d,steering){
+ const on=!!d.on;$("sdBtn").textContent=on?"Switch off":"Switch on";
+ const ST={noData:"on · no IMU data",waitStill:"on · waiting: stand still 3 s",ready:"on · ready: drive off",measuring:"on · measuring this start…",truth:"on · waiting for the antennas' answer…"};
+ set("sdSt",on?(ST[d.st]||"on"):"off",on&&d.st==="noData"?"warn":on&&d.st==="ready"?"ok":"");
+ let t="–",c="";
+ if(on&&d.raw!==undefined){   /* a TM171: its raw data output (TM171.ino tm171RawLoop) */
+  if(d.rawCant){t="the TM171 does not answer: its raw data output needs the TX5 wire (pin 20)";c="bad";}
+  else if(d.rawRefused){t="switched off again: roll-pitch-yaw fell to "+d.rpyRate+" Hz with it on. Switch the test off and on to try again.";c="bad";}
+  else if(d.rawNoTake){t="the TM171 did not take its raw data output. Switch the test off and on to try again.";c="bad";}
+  else if(d.raw)t="TM171 raw data "+d.rawRate+" Hz"+(d.rawOurs?" (on for this session)":"")+" · roll-pitch-yaw "+d.rpyRate+" Hz";
+  else{t="switching the TM171's raw data output on…"+(steering?" (waits for autosteer off)":"");}}
+ else if(on)t=d.rate+" Hz";
+ if(on&&d.gyroN)t+=" · gyro in "+(d.gyro===1?"rad/s":d.gyro===2?"deg/s":"an unknown unit ("+d.gyroR+")");
+ set("sdData",t,c);
+ const n=d.n;
+ set("sdN",n?n+" · along the IMU's forward axis "+d.fwd+" · against it "+d.rev+" · can't tell "+d.unk+(d.false?" · stopped again before 1.5 km/h "+d.false:""):"none yet");
+ const cmp=d.same+d.opp;
+ set("sdCmp",cmp?(d.opp===0?"all "+d.same+" the same way as the antennas":d.same===0?"all "+d.opp+" the other way round: the IMU's forward axis points back (it works)":d.same+" the same way, "+d.opp+" the other way round: it does not tell them apart yet")+(d.noTruth?" · "+d.noTruth+" with no answer from the antennas":""):d.noTruth?d.noTruth+" with no answer from the antennas (one antenna, or too short)":"none yet",cmp&&d.same&&d.opp?"warn":cmp?"ok":"");
+ const l=d.last;
+ if(!l)set("sdLast","–");
+ else{const tr=l.truth===2?"antennas: waiting":l.truth>0?"antennas: forward":l.truth<0?"antennas: reverse":"antennas: no answer";
+  set("sdLast",(l.dir>0?"along the IMU's forward axis":l.dir<0?"against the IMU's forward axis":"can't tell: "+l.why)+" · k "+fmt(l.k,2,"")+" (without the tilt "+fmt(l.k0,2,"")+") · tilt "+fmt(l.tilt,1,"°")+" · "+fmt(l.secs,1," s")+" · "+tr+" · "+ago(l.ago),l.dir&&(l.truth===1||l.truth===-1)?(l.dir===l.truth?"ok":""):"");}
+}
+$("sdBtn").addEventListener("click",async()=>{
+ const on=$("sdBtn").textContent==="Switch on";
+ try{const j=await getJ("/api/imu",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"act=startdir&on="+(on?1:0)});
+  set("sdMsg",j.ok?(on?"Switched on.":"Switched off."):"Error"+": "+ptErr(j.error),j.ok?"ok":"bad");}
+ catch(e){set("sdMsg","Cannot reach the module.","bad");}});
 async function tmCalPost(act){
  try{const j=await getJ("/api/imu",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"act="+act});
   if(!j.ok)set("tmCal","Error"+": "+ptErr(j.error),"bad");}catch(e){set("tmCal","Cannot reach the module.","bad");}}
+$("rckRelearn").addEventListener("click",async()=>{
+ if(!await ask("Learn the roll check again?\nOnly after moving the AiO box (the IMU) or an antenna on purpose. It forgets the saved difference and learns it again while you drive: some minutes RTK fixed, with some side slope."))return;
+ try{const j=await getJ("/api/imu",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"act=rollrelearn"});
+  set("rckNote",j.ok?"Learning again: drive some minutes RTK fixed, with some side slope.":"Error"+": "+ptErr(j.error),j.ok?"ok":"bad");}
+ catch(e){set("rckNote","Cannot reach the module.","bad");}});
 $("tmCalBtn").addEventListener("click",async()=>{
  const busy=$("tmCalBtn").textContent==="Stop";
  if(!busy&&!await ask("Calibrate the TM171 gyro?\nKeep the tractor parked for 20 s (the engine can stay running). Autosteer must be off."))return;
@@ -1380,7 +1561,8 @@ function rpBatText(c){
   "if errorlevel 2 goto nomodule","if errorlevel 1 goto nobridge",
   "\"%EXE%\" -p "+c.ip+":2218 -b "+c.baud+":9600:460800 --no-fis 1 -s 1 -t 1 -C 1 -R 1 -v 2 \"%BIN%\"",
   "if errorlevel 1 goto failed","echo.",
-  "echo Firmware Update SUCCESS: press Stop on the module's page. The Teensy loads the AgOpenGPS settings by itself.","goto end",
+  "echo Firmware Update SUCCESS: press Stop on the module's page. The Teensy loads the AgOpenGPS settings by itself.",
+  "echo No receiver data on the GPS tab a minute after Stop: cut the board's power for 10 s.","goto end",
   ":failed","echo.","echo The update FAILED (ubxfwupdate's code %errorlevel%): download the report on the module's Firmware tab BEFORE Stop.","goto end",
   ":nomodule","echo The module at "+c.ip+" does not answer: is this PC on the tractor's network? Press a key to ask again.","goto ask",
   ":nobridge","echo The bridge is not on for the "+c.port+" port at "+c.baud+" (module's page, GPS tab: Start the bridge, Speed for port 2218). Press a key to ask again.","goto ask",
@@ -1425,7 +1607,8 @@ $("rpStop").addEventListener("click",async()=>{
  try{await getJ("/api/rxpass",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"act=stop"});}catch(e){}
  rpSay("Restarting…","warn");});
 function show(t){
- tab=t;for(const b of document.querySelectorAll("nav button"))b.classList.toggle("on",b.dataset.t===t);
+ tab=t;for(const b of document.querySelectorAll("nav button")){b.classList.toggle("on",b.dataset.t===t);if(b.dataset.t===t)b.classList.remove("hidden");}   /* a link opens a tab not shown yet too */
+ $("guide").hash=t==="log"?"messages":t;   // the guide has a section for each tab, by its name
  for(const s of document.querySelectorAll("main>section"))s.classList.toggle("hidden",s.id!=="t-"+t);
  if(t==="settings"){loadSettings();if(!noteLoaded)loadNote();}
  if(t==="gps"){pollGps();pollRp();}
@@ -1433,6 +1616,16 @@ function show(t){
 }
 $("nav").addEventListener("click",e=>{if(e.target.dataset.t)show(e.target.dataset.t);});
 document.addEventListener("click",e=>{const a=e.target.closest("a[data-go]");if(a){e.preventDefault();show(a.dataset.go);}});
+
+// ---- the "?" on a card's title: opens the card's long notes
+function whyInit(){
+ for(const w of document.querySelectorAll(".why")){
+  const at=w.closest(".card").querySelector("h2");
+  w.classList.add("hidden");
+  let b=at.querySelector(".q");
+  if(!b){b=document.createElement("button");b.type="button";b.className="q";b.textContent="?";b.title="What this is";b.setAttribute("aria-expanded","false");at.appendChild(b);}
+  b.addEventListener("click",e=>{e.preventDefault();b.setAttribute("aria-expanded",String(!w.classList.toggle("hidden")));});}}
+whyInit();
 
 // ---- settings
 function selVal(e,v){e.value=String(v);if(e.value!==String(v)){const o=document.createElement("option");o.value=String(v);o.textContent=String(v);e.appendChild(o);e.value=String(v);}}
@@ -1444,12 +1637,12 @@ function fillSettings(s){
  if(f.epochWaitMs.value!==String(s.epochWaitMs)){const o=document.createElement("option");o.textContent=s.epochWaitMs;f.epochWaitMs.appendChild(o);f.epochWaitMs.value=String(s.epochWaitMs);}
  f.tm171YawSign.value=String(s.tm171YawSign);f.xiaoOff.value=String(s.xiaoOff);
  f.wasCheckOn.checked=s.wasCheckOff!=1;f.wdtOn.checked=s.wdtOff!=1;f.simMode.checked=s.simMode==1;
- selVal(f.steerMinKmhX10,s.steerMinKmhX10);selVal(f.steerMaxKmh,s.steerMaxKmh);selVal(f.softStartX10ms,s.softStartX10ms);selVal(f.currentKickX10ms,s.currentKickX10ms);selVal(f.steerLoop100,s.steerLoop100);selVal(f.role,s.role===undefined?0:s.role);lastSet=s;
+ selVal(f.steerMinKmhX10,s.steerMinKmhX10);selVal(f.steerMaxKmh,s.steerMaxKmh);selVal(f.softStartX10ms,s.softStartX10ms);selVal(f.currentKickX10ms,s.currentKickX10ms);selVal(f.steerLoop100,s.steerLoop100);selVal(f.role,s.role===undefined?0:s.role);selVal(f.wasFrom,s.wasFrom===undefined?0:s.wasFrom);selVal(f.tractorBrand,s.tractorBrand===undefined?0:s.tractorBrand);lastSet=s;
  selVal(f.ledMode,s.ledMode===undefined?0:s.ledMode);ledHelp();
 }
 /* the board LEDs (zLeds.ino): what each one means with the choice shown */
-const LED_HELP=["Default. PWR/ETH: red no network cable, orange nothing from the program, green the program talking. GPS: red no fix, orange a fix but not RTK fixed, green RTK fixed, a short dark flick every second while corrections arrive. STEER: red a fault (WAS, Keya), orange ready, green steering. Orange shows as red and green in turn.",
- "As the AiO v4 firmware. PWR/ETH: red no network cable, green cable connected. GPS: green heading from two antennas (red blinking over it: no IMU), red one antenna with the IMU, blinking red no IMU. STEER: red autosteer off, green steering, off without the WAS board (ADS1115). No steady orange."];
+const LED_HELP=["PWR/ETH: red no network cable, orange no program, green the program talking. GPS: red no fix, orange not RTK fixed, green RTK fixed. STEER: red a fault, orange ready, green steering.",
+ "As the AiO v4. PWR/ETH: red no network cable, green connected. GPS: green two antennas, red one antenna with the IMU, blinking red no IMU. STEER: red autosteer off, green steering, off without the WAS board (ADS1115)."];
 function ledHelp(){$("ledHelp").textContent=LED_HELP[$("fs").ledMode.value==="1"?1:0];}
 $("fs").ledMode.addEventListener("change",ledHelp);ledHelp();
 /* the role saved and the one running (zSettings.h): a change takes effect at the next start */
@@ -1462,6 +1655,16 @@ async function postSettings(body){
   if(j.ok){fillSettings(j.settings);roleShow(j);m.textContent="Saved.";m.className="note ok";}else{m.textContent="Error"+": "+ptErr(j.error);m.className="note bad";}
  }catch(e){m.textContent="No connection to the module.";m.className="note bad";}
 }
+// the question before a tractor's brand is chosen: what its CAN bus says now, what then happens, and how to begin
+async function trAsk(e){
+ const v=+e.value,name=e.options[e.selectedIndex].textContent;let h="";
+ try{canJ=await getJ("/api/can");const on=canCtl();
+  h=on.length?on.some(f=>CAN_STEER[canKey(f)]===v)?"Its steering controller is heard on the CAN bus now.":"Careful: the CAN bus has a "+CAN_KNOWN[canKey(on[0])]+", not this one. Autosteer would stay off."
+   :!canJ.row?"Nothing at all is heard on the CAN bus now: check the ignition, the plug, and that CAN H and CAN L are not swapped. Nothing is sent until something is heard."
+   :"No steering controller is heard on the CAN bus now: autosteer stays off until it is. One may answer only once the module calls it.";}catch(x){}
+ const k=lastS&&lastS.steer&&lastS.steer.keya;
+ return "Steer a "+name+" through its own CAN bus?\n\n"+(h?h+"\n\n":"")+(k&&k.found?"A Keya is on the CAN bus: it goes on steering, and nothing is sent to the tractor while it does.\n\n":"The module then sends steering commands on that bus, and the WAS, the wheel IMU and the board's motor output are not used.\n\n")
+  +"New, and not yet tried on a tractor. First with nobody near the wheels, then slowly in an open field, a hand near the wheel. In the program: Steer Switch on Button, Proportional Gain 15, Max Limit 254, Min To Move 5."+(v===4?" A Fendt's own button is on another CAN bus: engage on the screen.":"");}
 $("fs").addEventListener("submit",async e=>{e.preventDefault();const f=$("fs");
  // an implement's GPS: what its page does not show (.noImpl) is not sent, so a Save there cannot change it (the module keeps what is not sent)
  const impl=document.body.classList.contains("impl"),sent=el=>!(impl&&el.closest(".noImpl"));
@@ -1482,6 +1685,15 @@ $("fs").addEventListener("submit",async e=>{e.preventDefault();const f=$("fs");
   if(f.role.value==="0"&&!await ask("Make this module a tractor's steer module again? After the restart its positions go to AgOpenWeb: never while it is on an implement on the tractor's network, or AgOpenWeb gets two GPS."))return;
   p.set("role",f.role.value);}
  for(const n of ["steerMinKmhX10","steerMaxKmh","softStartX10ms","currentKickX10ms","steerLoop100"])if(sent(f[n]))p.set(n,f[n].value);
+ // where the wheel angle comes from, only when chosen here (as the role)
+ if(sent(f.wasFrom)&&lastSet&&f.wasFrom.value!==String(lastSet.wasFrom===undefined?0:lastSet.wasFrom)){
+  const wn=lastS&&lastS.steer&&lastS.steer.wimu;
+  if(f.wasFrom.value==="1"&&!await ask((wn&&wn.heard&&!wn.lost?"":"No wheel IMU node is heard on the CAN bus now: autosteer stays off until one is. ")+"Steer by the wheel IMU instead of the WAS? New, and not yet proven in the field: compare the two angles on the Status tab first, then try it slowly in an open field, a hand near the wheel. Autosteer waits for a turn and 5 m straight after every start."))return;
+  p.set("wasFrom",f.wasFrom.value);}
+ // the tractor steered through its own CAN bus, the same: before it sends anything there, what is heard on it now
+ if(sent(f.tractorBrand)&&lastSet&&f.tractorBrand.value!==String(lastSet.tractorBrand===undefined?0:lastSet.tractorBrand)){
+  if(f.tractorBrand.value!=="0"&&!await askShow({text:await trAsk(f.tractorBrand)}))return;
+  p.set("tractorBrand",f.tractorBrand.value);}
  // the LEDs only when chosen here (as the role): a page open since before another changed them keeps theirs
  if(lastSet&&f.ledMode.value!==String(lastSet.ledMode===undefined?0:lastSet.ledMode))p.set("ledMode",f.ledMode.value);
  postSettings(p.toString());});
@@ -1680,7 +1892,151 @@ $("reboot").addEventListener("click",async()=>{if(!await ask("Restart the Teensy
 $("logPause").addEventListener("click",()=>{logPaused=!logPaused;$("logPause").textContent=(logPaused?"Resume":"Pause");});
 $("logClear").addEventListener("click",()=>{$("log").textContent="";});
 
-// ---- one request at a time to the module, every second
+// ---- the Keya's wheel zero, without a WAS (zKeyaZero.ino): "The wheels are straight now"
+$("kzBtn").addEventListener("click",async()=>{
+ if(!await askShow({text:"Are the front wheels pointing straight ahead now? The Keya's position becomes the zero of the wheel angle."}))return;
+ const r=await getJ("/api/keya",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"act=zero"}).catch(()=>({}));
+ set("kzNote",r.ok?"Zero set: the wheel angle is 0° now.":"Not set: "+(r.error||"no answer"),r.ok?"ok":"bad");});
+
+// ---- CAN tab (zCanMonitor.ino): what the module hears on the CAN bus; the page names what it knows, and shows the tractor
+// steered through it (zTractorCan.ino, its brand chosen in Settings). The tab itself only listens.
+// The steering controllers and their messages: the identifiers of the AgOpenGPS CANBUS firmware (AgOpenGPS-Official/Boards).
+const CAN_KNOWN={x07000001:"Keya motor: heartbeat",x06000001:"Keya motor: commands",s300:"Wheel IMU node: yaw",s301:"Wheel IMU node: health",
+ x0CAC1E13:"Claas steering controller",x0CAC1C13:"Valtra / Massey Ferguson / McCormick steering controller (or an AgOpenGPS CAN module)",x0CACAA08:"Case IH / New Holland steering controller",
+ x0CEF2CF0:"Fendt steering controller",x0CACAB13:"JCB steering controller",x0CACF013:"Lindner steering controller",x18EF1CF0:"Cat MT (late) steering controller",x0CEFFF76:"Cat MT (early) steering controller",
+ x18EF1CD2:"Claas engage message",x1CFFE6D2:"Claas work message (CEBIS)",x18EF1C32:"Valtra engage message",x18EF1CFC:"McCormick engage message",x18EF1C00:"Massey Ferguson engage message",
+ x18FF8306:"McCormick joystick",x18FFBB03:"Case IH / New Holland engage message",x0CEFAB27:"JCB engage message",x18EFAB27:"JCB engage message",x0CEFF021:"Lindner engage message",x19EF1C13:"AgOpenGPS CAN module error",
+ x0CAC1CD2:"Claas Xerion steering controller",x0CFFA25A:"Claas Xerion curve, yaw rate and heading",x18FFE1D2:"Claas Xerion steering state",x18EF1C13:"Massey Ferguson 5S engage message",
+ x10613173:"Claas Xerion autosteer button (cab bus)",x18FF5806:"Deutz engage message (cab bus)",x14FF7706:"Case IH / New Holland engage message (cab bus)",s613:"Fendt engage message (cab bus)"};
+// ...and the brand to choose for each (tractorBrand, zSettings.h; 0: named only, this firmware does not steer it)
+const CAN_STEER={x0CAC1E13:1,x0CAC1C13:2,x0CACAA08:3,x0CEF2CF0:4,x0CACAB13:5,x0CACF013:6,x18EF1CF0:7,x0CEFFF76:8,x0CAC1CD2:0};
+// what a guidance system sends to those controllers: heard here, another one is on the tractor (a module does not hear its own)
+const CAN_CMD={x0CAD131E:"a Claas",x0CAD131B:"a Claas",x0CAD131C:"a Valtra / Massey Ferguson / McCormick",x0CAD08AA:"a Case IH / New Holland",x0CEFF02C:"a Fendt",x0CAD13AB:"a JCB",x0CAD13F0:"a Lindner",
+ x1CEFF01C:"a Cat MT (late)",x0CEF762C:"a Cat MT (early)",x0CADD21C:"a Claas Xerion"};
+for(const k in CAN_CMD)CAN_KNOWN[k]="Guidance commands to "+CAN_CMD[k];
+const hx=(v,n)=>v.toString(16).toUpperCase().padStart(n,"0");
+const canKey=f=>(f.x?"x"+hx(f.id,8):"s"+hx(f.id,3));
+function canWhat(f){const k=canKey(f);if(CAN_KNOWN[k])return CAN_KNOWN[k];if(!f.x)return "";
+ const pf=(f.id>>>16)&255,ps=(f.id>>>8)&255,sa=f.id&255,dp=(f.id>>>24)&3;   /* J1939: priority, data page, PDU format, PDU specific, source */
+ return pf<240?"PGN "+hx(dp<<16|pf<<8,5)+" to "+hx(ps,2)+" from "+hx(sa,2):"PGN "+hx(dp<<16|pf<<8|ps,5)+" from "+hx(sa,2);}
+const canHeard=k=>canJ&&canJ.list?canJ.list.find(f=>canKey(f)===k&&f.ago<3000):undefined;   /* (the Xerion's comes at 1 Hz) */
+const canCtl=()=>Object.keys(CAN_STEER).map(canHeard).filter(f=>f);
+let canJ=null,canPaused=false;
+async function pollCan(){if(canPaused)return;let j=null;try{j=await getJ("/api/can");}catch(e){}if(j&&j.list){canJ=j;renderCan();}}   /* no answer (a restart, a cable): asked again a second later */
+function renderCan(){
+ const j=canJ,flt=$("canFilter").value.trim().toLowerCase(),tb=$("canTbl").tBodies[0];
+ const rows=j.list.slice().sort((a,b)=>(a.x-b.x)||(a.id-b.id));
+ tb.textContent="";
+ let shown=0;
+ for(const f of rows){
+  const what=canWhat(f),idT="0x"+canKey(f).slice(1)+(f.x?"":" (11-bit)");
+  if(flt&&!idT.toLowerCase().includes(flt)&&!what.toLowerCase().includes(flt))continue;
+  shown++;
+  const tr=document.createElement("tr"),td=t=>{const c=document.createElement("td");c.textContent=t;tr.appendChild(c);return c;};
+  td(idT);td(what);td(String(f.hz));td(String(f.n));
+  const c=td("");f.d.split(" ").forEach((b,i)=>{const e=document.createElement("span");e.textContent=(i?" ":"")+b;if(f.chg>>i&1)e.className="chg";c.appendChild(e);});
+  td(f.ago<1000?"now":dur(Math.round(f.ago/1000))+" ago");
+  tb.appendChild(tr);}
+ set("canNote",j.list.length+" identifiers"+(shown<j.list.length?", "+shown+" shown":"")+" · "+j.hz+" Hz · listening since "+dur(j.since)+(j.full?" · "+j.full+" frames of more identifiers than the table holds":"")+(canPaused?" · paused":""));
+ renderTr();}
+// the card on top: the steering controller heard, and with its brand chosen how its steering goes
+const CAN_MUTE="Not one frame since start-up. Is the ignition on? Then swap CAN H and CAN L: some tractors have them the wrong way round inside the plug. Still nothing: try the next plug.";
+function renderTr(){
+ const on=canCtl(),cmd=Object.keys(CAN_CMD).map(canHeard).filter(f=>f),st=lastS&&lastS.steer||{},t=st.tractor,u=!!(t&&t.used);
+ const other=cmd.length?" Another guidance system talks to it (0x"+cmd.map(f=>canKey(f).slice(1)).join(", 0x")+").":"";
+ $("trRows").classList.toggle("hidden",!u);
+ const tip=(x,go,c)=>{const e=$("trTip");e.textContent=x;e.className="note "+(c||"");if(go){const a=document.createElement("a");a.href="#";a.dataset.go="settings";a.textContent="Settings";e.append(" ",a);}};
+ if(u){
+  set("canFind",t.name+": "+(t.on?"steering":t.block&&t.why?"autosteer blocked":t.ready?"ready":"not ready"),t.on||t.ready&&!t.block?"ok":"bad");
+  tip(t.block&&!t.heard&&!canJ.row?CAN_MUTE:t.block?(t.why?t.why.charAt(0).toUpperCase()+t.why.slice(1)+".":"Ready again: turn the steer switch off and on.")+(t.other?" Heard: "+t.other+". Choose the tractor's brand in":t.why&&!t.ready?" Switched on and wired, and still so? Newer tractors need their maker's unlock before another make's guidance can steer them.":""):"The module steers it through this bus."+other,t.block&&!!t.other,t.block?"warn":"");
+  set("trCtl",!t.heard?"not heard":t.ready?"heard · ready":"heard · not ready (state "+t.state+")",!t.heard?"bad":t.ready?"":"warn");
+  set("trDeg",!t.heard?"–":"measured "+fmt(t.now,1,"°")+" · commanded "+fmt(t.cmd,1,"°"));
+  set("trBtn",t.brand===4?"on another CAN bus: engage on the program's screen":t.presses?"heard · pressed "+t.presses+"×":"not heard yet: press it");
+  set("trSent",t.sent+(t.on?" · steer":" · do not steer"));
+  return;}
+ set("canFind",on.length?"Heard: "+on.map(f=>CAN_KNOWN[canKey(f)]+" (0x"+canKey(f).slice(1)+", "+f.hz+" Hz)").join("; "):canJ.row?"No steering controller heard":"Nothing heard on the CAN bus",on.length?"ok":canJ.row?"":"warn");
+ const b=on.map(f=>CAN_STEER[canKey(f)]).find(x=>x),o=b&&$("fs").tractorBrand.querySelector('option[value="'+b+'"]');
+ if(t)tip("A Keya is on the bus and steers: the brand chosen ("+t.name+") is not used.",false,"warn");
+ else if(o)tip("To steer it: Tractor's own steering, "+o.textContent+", in",true);
+ else if(on.length)tip("This firmware does not steer it: a recording of its bus (below) is what it takes to add it."+other);
+ else if(!canJ.row)tip(CAN_MUTE,false,"warn");
+ else tip("Only a tractor sold ready for autosteer has one. One may stay silent until its brand is chosen in",true);
+ if(o&&other)$("trTip").append("."+other);}
+$("canPause").addEventListener("click",()=>{canPaused=!canPaused;$("canPause").textContent=canPaused?"Go on":"Pause";if(canJ)renderCan();});
+$("canClear").addEventListener("click",async()=>{try{await getJ("/api/can",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:"act=clear"});}catch(e){return;}canPaused=false;$("canPause").textContent="Pause";await pollCan();});
+$("canFilter").addEventListener("input",()=>{if(canJ)renderCan();});
+$("canCsv").addEventListener("click",()=>{
+ if(!canJ||!canJ.list.length){set("canNote","nothing heard yet","warn");return;}
+ const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
+ const lines=["identifier,bits,what,hz,frames,last_bytes,last_ms_ago"].concat(canJ.list.map(f=>["0x"+canKey(f).slice(1),f.x?29:11,q(canWhat(f)),f.hz,f.n,f.d,f.ago].join(",")));
+ const d=new Date(),p=x=>String(x).padStart(2,"0"),name="can-"+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"-"+p(d.getHours())+p(d.getMinutes())+".csv";
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([lines.join("\n")+"\n"],{type:"text/csv"}));
+ a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+ set("canNote","saved in Downloads ("+name+")","ok");});
+
+// ---- "Record": every frame with its time (GET /api/can?from=N, zCanMonitor.ino canLogText) and the step it came in, saved as
+// one file in SavvyCAN's own CSV; the steps are its markers, in the notes at the file's end (SavvyCAN V243; lognotes.h)
+const CR_STEPS=[[10,"wheels straight","Engine running, tractor standing, wheels straight. Touch nothing."],[15,"turning to full left","Turn the steering wheel slowly to full left and hold it there."],
+ [20,"turning to full right","Turn it slowly to full right and hold it there."],[10,"back to straight","Back to straight."],
+ [15,"tractor's autosteer button, 3 times","Press the tractor's own autosteer button 3 times, 2 seconds apart."],
+ [30,"other guidance steering","If another guidance system is on the tractor: drive slowly in an open field and engage it. If not: Stop and save."]];
+const CR_HEAD="Time Stamp,ID,Extended,Dir,Bus,LEN,D1,D2,D3,D4,D5,D6,D7,D8\n";
+let cr=null;
+const crWait=ms=>new Promise(r=>setTimeout(r,ms));
+const crFetch=u=>Promise.race([fetch(u,{cache:"no-store"}).then(async r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.text();}),crWait(5000).then(()=>{throw new Error("no answer");})]);
+function crNextStep(){const c=cr;if(++c.step>=CR_STEPS.length){c.stop="done";return;}
+ c.until=Date.now()+CR_STEPS[c.step][0]*1000;c.marks.push([c.t,CR_STEPS[c.step][1]]);crShow();}
+function crShow(){const c=cr;$("crGo").classList.toggle("hidden",!!c);for(const i of ["crNext","crStop","crStep"])$(i).classList.toggle("hidden",!c);$("crWho").disabled=!!c;
+ if(!c||c.step<0||c.step>=CR_STEPS.length)return;
+ set("crStep",CR_STEPS[c.step][2]);$("crNext").classList.toggle("hidden",c.step===CR_STEPS.length-1);
+ const left=Math.max(0,Math.ceil((c.until-Date.now())/1000));
+ set("crNote","step "+(c.step+1)+" of "+CR_STEPS.length+" · "+left+" s left · "+(c.rows.length?c.rows.length+" frames of "+c.ids.size+" identifiers":"nothing heard yet: check CAN H and CAN L")+(c.lost+c.missed?" · "+(c.lost+c.missed)+" lost":""),c.rows.length?"":"warn");}
+function crRead(c,t){                                    // one answer; true: there is more to ask for at once
+ const nl=t.indexOf("\n"),h=t.slice(0,Math.max(0,nl)).split(",").map(Number);
+ if(h.length!==3||h.some(isNaN))throw new Error("not the module's answer");
+ if(h[1]<c.from){c.stop="the module restarted";return false;}
+ c.lost+=h[0]-c.from;c.from=h[1];c.missed=h[2]-c.missed0;
+ const L=t.slice(nl+1).split("\n");L.pop();
+ for(const l of L){
+  const us=parseInt(l.slice(0,8),16),x=l[8]==="x",id=l.slice(9,17),d=l.slice(17).match(/../g)||[];
+  if(c.us>=0)c.t+=(us-c.us)>>>0;c.us=us;                  /* the module's micros() starts again every 71 minutes */
+  c.rows.push(String(c.t).padStart(9,"0")+","+id+","+x+",Rx,0,"+d.length+","+d.map(b=>b+",").join("")+"\n");
+  const k=(x?"x":"s")+id,e=c.ids.get(k);if(e)e.n++;else c.ids.set(k,{id:parseInt(id,16),x:x,n:1});}
+ return L.length>=300;}
+function crSave(c){
+ const d=new Date(),p=x=>String(x).padStart(2,"0"),name="can-recording-"+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+"-"+p(d.getHours())+p(d.getMinutes())+".csv",lost=c.lost+c.missed;
+ const ids=[...c.ids.values()].sort((a,b)=>(a.x-b.x)||(a.id-b.id)).map(f=>"- 0x"+canKey(f).slice(1)+": "+f.n+" frames"+(canWhat(f)?" · "+canWhat(f):""));
+ const L=["# SavvyCAN log notes v1","title: Tractor CAN bus, recorded by the steer module","saved: "+d.toISOString().slice(0,19)+"Z","log: "+name,"frames: "+c.rows.length,"",
+  "## System",$("crWho").value.trim()||"tractor not written","","## Setup",fwNow()+" on an AiO v4.5, CAN3, 250 kbit/s, only listening","",
+  "## Observations",(lost?lost+" frames or more were lost on the way":"No frame lost")+(c.stop&&c.stop!=="done"?". Cut short: "+c.stop:""),...ids,"",
+  "## Markers",...c.marks.map(m=>"- "+(m[0]/1e6).toFixed(6)+" s: "+m[1])];
+ const notes=L.map(x=>x?"# "+x.replace(/%/g,"%25").replace(/,/g,"%2C"):"#").join("\n")+"\n";   /* (its way of writing commas there) */
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([CR_HEAD].concat(c.rows,notes),{type:"text/csv"}));
+ a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+ set("crNote",c.rows.length+" frames of "+c.ids.size+" identifiers saved in Downloads ("+name+")"+(lost?" · "+lost+" or more lost on the way":"")+(c.stop&&c.stop!=="done"?" · cut short: "+c.stop:""),lost||(c.stop&&c.stop!=="done")?"warn":"ok");}
+async function crRun(){
+ if(cr||busy)return;
+ const c=cr={from:0,rows:[],ids:new Map(),t:0,us:-1,lost:0,missed0:0,missed:0,marks:[],step:-1,until:0,stop:"",fails:0};
+ crShow();set("crNote","asking the module…");
+ try{const j=JSON.parse(await crFetch("/api/can"));if(j.row===undefined)throw new Error("this firmware cannot record: install the newest");c.from=j.row;c.missed0=j.missed;}
+ catch(e){cr=null;crShow();set("crNote","not started: "+e.message,"bad");return;}
+ crNextStep();
+ while(!c.stop){
+  let more=false;
+  try{more=crRead(c,await crFetch("/api/can?from="+c.from));c.fails=0;}
+  catch(e){if(++c.fails>=5)c.stop="the module stopped answering ("+e.message+")";}
+  if(busy&&!c.stop)c.stop="a firmware update started";
+  if(!c.stop&&Date.now()>=c.until)crNextStep();
+  if(!c.stop){crShow();if(!more)await crWait(c.fails?1000:200);}
+ }
+ cr=null;crShow();
+ if(c.rows.length)crSave(c);else set("crNote",(c.stop==="done"?"nothing heard on the bus":c.stop)+": no file. Check CAN H and CAN L, the CAN chip (U17, with D5), and that the tractor's ignition is on.","bad");
+}
+$("crGo").addEventListener("click",crRun);
+$("crNext").addEventListener("click",()=>{if(cr&&!cr.stop)crNextStep();});
+$("crStop").addEventListener("click",()=>{if(cr)cr.stop="done";});
+
+// ---- one request at a time to the module, at 1 Hz
 let tickN=0;
 async function tick(){
  tickN++;
@@ -1690,11 +2046,12 @@ async function tick(){
  if(!online)return;
  if(tab==="log"||tickN%5===0)await pollLog();
  if(tab==="gps"){await pollGps();await pollRp();if(Date.now()<umUntil)await pollUm();}
+ if(tab==="can"&&!cr)await pollCan();                  // (a recording has the module to itself)
 }
 // after a reload for a restart: the same tab, and the update's result
 try{const t=sessionStorage.getItem("tab"),m=sessionStorage.getItem("fwMsg");sessionStorage.removeItem("tab");sessionStorage.removeItem("fwMsg");
  if(t&&$("t-"+t))show(t);if(m)fwMsg(m,"ok");}catch(e){}
-(async function loop(){await tick();setTimeout(loop,1000);})();
+(async function loop(){try{await tick();}finally{setTimeout(loop,1000);}})();   /* whatever goes wrong in one round, the page goes on asking */
 </script>
 </body>
 </html>

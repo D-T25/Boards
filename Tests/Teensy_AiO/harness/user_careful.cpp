@@ -6,6 +6,7 @@
    SPDX-License-Identifier: GPL-3.0-or-later
 */
 #include "helpers.h"
+#include <set>
 #include <algorithm>
 
 using namespace bench;
@@ -44,7 +45,7 @@ SCENARIO(User::Careful, "careful-day", "Starts, AgOpenWeb engages autosteer and 
     must("pgn253", s253.size() >= 90, "PGN 253 (wheel angle, switches) back for every steering packet", fmt("%zu in 10 s", s253.size()));
     const uint32_t gga0 = w.aow.nmeaGga;
     w.run(10000);
-    must("gga-10hz", w.aow.nmeaGga - gga0 >= 97, "The receiver's 10 Hz reach AgOpenWeb (GGA 10 times a second)", fmt("%u GGA in 10 s", w.aow.nmeaGga - gga0));
+    must("gga-10hz", w.aow.nmeaGga - gga0 >= 97, "The receiver's 10 Hz reach AgOpenWeb (GGA at 10 Hz)", fmt("%u GGA in 10 s", w.aow.nmeaGga - gga0));
 
     engage(w, false);
     w.expectOff("AgOpenWeb disengaged", 200);   // its next steering packet (100 ms) and a steering loop
@@ -95,15 +96,15 @@ SCENARIO(User::Careful, "careful-first-seconds", "Opens the module's page in the
     World w(kit);
     w.startUp(1000);
     unsigned low = 9999, seen = 0;
-    for (int i = 0; i < 12; i++)               // the page asks every second
+    for (int i = 0; i < 12; i++)               // the page asks at 1 Hz
     {
         w.run(1000);
         const unsigned hz = (unsigned)w.status()["steer"]["loopHz"].num();
         if (hz) { seen++; if (hz < low) low = hz; }
     }
     must("rate-seen", seen > 0, "The Steering card gets the measured loop rate within 13 s of power-on");
-    must("rate-right", seen > 0 && low >= 38, "The first rate shown is the loop's own (40 a second), not one counted over the start-up too",
-         fmt("lowest %u a second", low));
+    must("rate-right", seen > 0 && low >= 38, "The first rate shown is the loop's own (40 Hz), not one counted over the start-up too",
+         fmt("lowest %u Hz", low));
     reportRules(w);
 }
 
@@ -115,7 +116,7 @@ SCENARIO(User::Careful, "careful-pages", "Opens every page of the module's web s
     engage(w, true);
     w.run(3000);
     w.aio.resetLoopMax();
-    const char* pages[] = { "/", "/api/status", "/api/log", "/api/settings", "/api/diag", "/api/gps", "/api/um982", "/api/note" };
+    const char* pages[] = { "/", "/api/status", "/api/log", "/api/settings", "/api/diag", "/api/gps", "/api/um982", "/api/note", "/api/can" };
     for (const char* p : pages)
     {
         const Http h = w.http("GET", p);
@@ -158,7 +159,7 @@ SCENARIO(User::Careful, "careful-wifi-bridge", "A tablet with no network cable: 
     must("pgn253", s253.size() >= 90, "PGN 253 (wheel angle, switches) back for every steering packet", fmt("%zu in 10 s", s253.size()));
     const uint32_t gga0 = w.tab.nmeaGga, dropped0 = w.xiao.dropped;
     w.run(10000);
-    must("gga-10hz", w.tab.nmeaGga - gga0 >= 97, "The receiver's 10 Hz reach the program (GGA 10 times a second)", fmt("%u GGA in 10 s", w.tab.nmeaGga - gga0));
+    must("gga-10hz", w.tab.nmeaGga - gga0 >= 97, "The receiver's 10 Hz reach the program (GGA at 10 Hz)", fmt("%u GGA in 10 s", w.tab.nmeaGga - gga0));
     must("xiao-keeps-up", w.xiao.dropped == dropped0, "The link to the module takes every packet of the program", fmt("%u not sent", w.xiao.dropped - dropped0));
     note("bridge", fmt("%u packets to the module, %u to the program, %u status / log frames beside them", w.xiao.toModule, w.xiao.toProgram,
                        w.xiao.pgns[141] + w.xiao.pgns[142]));
@@ -445,7 +446,7 @@ SCENARIO(User::Careful, "careful-implement-gps", "Sets a spare module as the see
          "AgOpenWeb shows no second steer module or IMU (no PGN 126, 121, 203)");
     const ImplSeen s = implSince(w, w.now() - 5000, head);
     note("implement", fmt("%zu sentences to UDP 9990 in 5 s, the last to %s; first: %s", s.n, s.lastDst.str().c_str(), s.first.c_str()));
-    must("positions-9990", s.n >= 45 && s.n <= 55 && s.good == s.n, std::string("Its positions to UDP 9990, one ") + std::string(head + 1, 5) + " a fix, 10 a second",
+    must("positions-9990", s.n >= 45 && s.n <= 55 && s.good == s.n, std::string("Its positions to UDP 9990, one ") + std::string(head + 1, 5) + " a fix, 10 Hz",
          fmt("%zu in 5 s, %zu right; first: %s", s.n, s.good, s.first.c_str()));
     must("to-the-tablet", s.lastDst == w.aow.ip, "... to the computer AgOpenWeb runs on (the address of its hello)", s.lastDst.str());
     must("page-counts", st["impl"]["rate"].num() >= 8 && st["impl"]["to"].str() == "192.168.5.10", "The page shows them going (rate, address)",
@@ -1631,4 +1632,612 @@ SCENARIO(User::Careful, "careful-receiver-bridge-gps2", "Starts the bridge on th
     w.run(5000);
     must("idle-after", w.status()["rxPass"].num() == 0, "... and works as before");
     reportRules(w);
+}
+
+// ---------------------------------------------------------------- the wheel IMU node (zWheelImu.ino), test only
+// The worst |wheel IMU - WAS| over the history's rows where the IMU angle counts (flag 1) and the wheels were steady
+// (the WAS moved under 0.1 degree from the row before and to the row after: a WAS read 25 ms late is no IMU error)
+static float wheelImuWorst(const std::vector<std::string>& rows, size_t& used)
+{
+    struct R { float was, imu; int flags; bool imuKnown; };
+    std::vector<R> v;
+    for (const auto& line : rows)
+    {
+        std::vector<std::string> c;
+        size_t a = 0;
+        for (;;) { size_t b = line.find(',', a); c.push_back(line.substr(a, b == std::string::npos ? std::string::npos : b - a)); if (b == std::string::npos) break; a = b + 1; }
+        if (c.size() != 9) { v.push_back({ 0, 0, -1, false }); continue; }
+        v.push_back({ strtof(c[2].c_str(), nullptr), strtof(c[3].c_str(), nullptr), atoi(c[8].c_str()), !c[3].empty() });
+    }
+    float worst = 0;
+    used = 0;
+    for (size_t i = 1; i + 1 < v.size(); i++)
+    {
+        const R& r = v[i];
+        if (r.flags < 0 || !(r.flags & 1) || !r.imuKnown) continue;
+        if (fabsf(r.was - v[i - 1].was) >= 0.1f || fabsf(v[i + 1].was - r.was) >= 0.1f) continue;
+        used++;
+        worst = std::max(worst, fabsf(r.imu - r.was));
+    }
+    return worst;
+}
+
+SCENARIO(User::Careful, "careful-roll-check", "Drives a few minutes over side slopes: the roll check learns the IMU's roll against the antennas', keeps it through a restart, and forgets it with Learn again",
+         { Kit::PumaCytron })
+{
+    World w(kit);
+    w.startUp();
+    const size_t mark = w.aio.logMark(), smark = w.aow.screen.size();
+    sideSlopes(w, 260000);                         // 60 s which way the IMU counts + 180 s the normal difference, and some more
+    Json st = w.status();
+    const Json& k = st["dual"]["rck"];
+    must("json", w.badStatus == 0 && st["dual"].has("rck"), "The page's status has the roll check", w.lastBadStatus);
+    must("learned", k["phase"].num() == 2 && k["sign"].num() == 1 && fabs(k["ref"].num()) < 0.3,
+         "Learned: the IMU's roll counts the same way as the antennas', about the same value",
+         fmt("phase %g, sign %g, antennas minus IMU %.2f deg (spread %.2f), %g s counted", k["phase"].num(), k["sign"].num(), k["ref"].num(), k["spread"].num(), k["secs"].num()));
+    tell("log-learned", w.aio.logHas("Roll check: learned and saved", mark), "The Messages say it learned and saved it", logSince(w, mark, 600));
+    note("roll-check", w.aio.logLine("Roll check: the IMU", mark) + " / " + w.aio.logLine("Roll check: learned", mark));
+    must("no-warning", !w.aow.screenHas("Roll check", smark) && k["warn"].num() == 0, "No warning: nothing moved", lastScreen(w));
+    must("saved", w.aio.dev.eeprom[264] == 0x43 && w.aio.dev.eeprom[265] == 0x52, "Saved in the EEPROM (address 264, \"RC\")",
+         fmt("%02X %02X", w.aio.dev.eeprom[264], w.aio.dev.eeprom[265]));
+
+    // a restart: checking at once with the saved values
+    w.aio.powerOff();
+    w.run(500);
+    const size_t m2 = w.aio.logMark();
+    w.aio.powerOn();
+    w.run(8000);
+    st = w.status();
+    must("kept", st["dual"]["rck"]["phase"].num() == 2 && st["dual"]["rck"]["saved"].num() == 1,
+         "After a restart it checks at once, with the saved values", fmt("phase %g, saved %g", st["dual"]["rck"]["phase"].num(), st["dual"]["rck"]["saved"].num()));
+    tell("log-kept", w.aio.logHas("(saved)", m2), "The start-up Messages say so", w.aio.logLine("Roll check", m2));
+
+    // Learn again (the box was moved on purpose): forgotten, here and in the EEPROM, while driving
+    const Http h = w.http("POST", "/api/imu", "act=rollrelearn");
+    w.run(1000);
+    st = w.status();
+    must("relearn", h.code == 200 && st["dual"]["rck"]["phase"].num() == 0 && st["dual"]["rck"]["saved"].num() == 0,
+         "Learn again: back to learning", fmt("HTTP %d %s, phase %g", h.code, h.body.c_str(), st["dual"]["rck"]["phase"].num()));
+    bool blank = true;
+    for (int a = 264; a < 284; a++) blank = blank && w.aio.dev.eeprom[a] == 0xFF;
+    must("forgotten", blank, "The saved values are wiped from the EEPROM");
+    w.aio.powerOff();
+    w.run(500);
+    w.aio.powerOn();
+    w.run(8000);
+    st = w.status();
+    must("still-learning", st["dual"]["rck"]["phase"].num() == 0, "After the next restart it is still learning (nothing saved)",
+         fmt("phase %g", st["dual"]["rck"]["phase"].num()));
+    reportRules(w);
+}
+
+SCENARIO(User::Careful, "careful-roll-check-lengthwise", "The two antennas sit one behind the other (they measure pitch, not roll), the AiO box tipped 4 deg: the roll check never warns",
+         { Kit::PumaCytron })
+{
+    World w(kit);
+    w.rx.antennasLengthwise = true;
+    w.imu.rollOffsetDeg = 4;
+    w.startUp();
+    const size_t smark = w.aow.screen.size();
+    sideSlopes(w, 300000);
+    const Json st = w.status();
+    const Json& k = st["dual"]["rck"];
+    must("waits", k["phase"].num() == 0 && k["warn"].num() == 0, "It keeps waiting: the antennas' roll does not follow the IMU's",
+         fmt("phase %g, %g s counted", k["phase"].num(), k["secs"].num()));
+    must("no-warning", !w.aow.screenHas("Roll check", smark), "No warning on AgOpenWeb's screen", lastScreen(w));
+    reportRules(w);
+}
+
+SCENARIO(User::Careful, "careful-wheel-imu",
+         "A wheel IMU node on the CAN bus (test only): drives a U-turn, a straight pass and gentle curves; its angle follows the wheels, the steering is the WAS's", allKits())
+{
+    World w(kit);
+    w.wimu.fitted = true;
+    w.tractor.wheelbase = 3.20f;
+    w.startUp();
+    must("heard", w.aio.logHas("[status] Wheel IMU node heard on the CAN bus (id 0x300): test only"), "Says it hears the wheel IMU node, test only",
+         w.aio.logLine("Wheel IMU"));
+    Json st = w.status();
+    must("card", st["steer"]["wimu"]["heard"].num() == 1 && st["steer"]["wimu"]["fps"].num() >= 90, "Its card on the page: the node heard, about frames at 100 Hz",
+         fmt("heard %g, frames at %g Hz", st["steer"]["wimu"]["heard"].num(), st["steer"]["wimu"]["fps"].num()));
+
+    if (w.ki.imu == Imu::None)
+    {
+        // no tractor IMU: nothing to take the tractor's turns away with; the page says what it waits for
+        wheelImuLearn(w);
+        st = w.status();
+        must("no-tractor-imu", st["steer"]["wimu"]["state"].str() == "noTractorImu" && st["steer"]["wimu"]["ok"].num() == 0,
+             "Without a tractor IMU it waits for one (state noTractorImu), no angle given", st["steer"]["wimu"]["state"].str());
+        driveWheels(w, 25, 9700);       // round again, northwards for the line below
+        driveWheels(w, 0, 3000);
+    }
+    else
+    {
+        wheelImuLearn(w);
+        must("direction", w.aio.logHas("[status] Wheel IMU: the node turns the same way as the tractor's IMU"), "Learns which way the node turns in the U-turn",
+             w.aio.logLine("Wheel IMU:"));
+        must("zero-said", w.aio.logHas("[status] Wheel IMU: zero learned from the GPS (test only: not used to steer)"), "Learns its zero on the straight pass and says so");
+        st = w.status();
+        const Json& wi = st["steer"]["wimu"];
+        must("ready", wi["state"].str() == "ready" && wi["ok"].num() == 1, "Ready after a U-turn and 20 s straight", wi["state"].str());
+        must("straight", fabsf((float)wi["angle"].num() - w.tractor.wheelDeg) < 0.5f, "Straight: its angle within 0.5 deg of the wheels",
+             fmt("%.2f deg, wheels %.2f", wi["angle"].num(), w.tractor.wheelDeg));
+        // gentle curves both ways (the scale is learned there), a straight pass after each
+        driveWheels(w, 8, 25000);
+        st = w.status();
+        must("curve-right", fabsf((float)st["steer"]["wimu"]["angle"].num() - 8.0f) < 1.0f, "A gentle curve right (8 deg): within 1 deg",
+             fmt("%.2f deg, scale right %.3f learned %g s", st["steer"]["wimu"]["angle"].num(), st["steer"]["wimu"]["kR"].num(), st["steer"]["wimu"]["kRs"].num()));
+        driveWheels(w, 0, 15000);
+        driveWheels(w, -8, 25000);
+        st = w.status();
+        must("curve-left", fabsf((float)st["steer"]["wimu"]["angle"].num() + 8.0f) < 1.0f, "A gentle curve left (-8 deg): within 1 deg",
+             fmt("%.2f deg, scale left %.3f learned %g s", st["steer"]["wimu"]["angle"].num(), st["steer"]["wimu"]["kL"].num(), st["steer"]["wimu"]["kLs"].num()));
+        driveWheels(w, 0, 15000);
+        driveWheels(w, -25, 9700);      // a U-turn to the left
+        driveWheels(w, 0, 15000);
+        st = w.status();
+        must("after-turns", fabsf((float)st["steer"]["wimu"]["angle"].num()) < 0.5f, "Straight again after the turns: within 0.5 deg",
+             fmt("%.2f deg; drift L %.2f R %.2f deg per 360 from %g turns", st["steer"]["wimu"]["angle"].num(), st["steer"]["wimu"]["dL"].num(),
+                 st["steer"]["wimu"]["dR"].num(), st["steer"]["wimu"]["dN"].num()));
+        int pieces = 0;
+        bool ok = false;
+        const auto rows = wheelImuRows(w, pieces, ok);
+        must("csv", ok && rows.size() >= 1000 && pieces >= (int)((rows.size() + 119) / 120),
+             "The page's CSV (GET /api/wimu): the last minutes, in pieces of 120 rows at most (a page never holds the loop)",
+             fmt("%zu rows in %d pieces%s", rows.size(), pieces, ok ? "" : ", a bad piece or rows out of order"));
+        // a row not written yet (as after the module restarted meanwhile): "next" goes back to its last row, no rows;
+        // a "from" that is not a row number: refused
+        const unsigned long beyond = 100000;
+        const Http hb = w.http("GET", "/api/wimu?from=" + std::to_string(beyond));
+        const unsigned long nb = hb.body.size() >= 16 ? strtoul(hb.body.c_str() + 5, nullptr, 10) : beyond;
+        must("csv-restarted", hb.code == 200 && hb.body.size() == 16 && nb < beyond,
+             "Asked from a row not written yet (the module restarted meanwhile), it says where its rows end: the page knows its file is cut short",
+             fmt("HTTP %d, next %lu, %zu bytes", hb.code, nb, hb.body.size()));
+        const Http hx = w.http("GET", "/api/wimu?from=12x");
+        must("csv-bad-from", hx.code == 400, "A \"from\" that is not a row number is refused (400)", fmt("HTTP %d", hx.code));
+        size_t used = 0;
+        const float worst = wheelImuWorst(rows, used);
+        note("wheel-imu", fmt("worst |IMU - WAS| %.2f deg over %zu steady rows", worst, used));
+        must("csv-follows", used >= 500 && worst < 1.0f, "In the CSV its angle stays within 1 deg of the WAS with the wheels steady",
+             fmt("worst %.2f deg over %zu rows", worst, used));
+    }
+    // the steering is the WAS's (or the Keya's) as before: AgOpenWeb steers on its line
+    w.aow.lineX = w.tractor.x + 0.5f;  // a line half a metre to the right (the line runs northwards: so does the tractor now)
+    steerFor(w, 8, 20000);
+    st = w.status();
+    must("steers", fabsf(w.tractor.x - w.aow.lineX) < 0.15f && w.maxAbsErrDeg < 3.0f, "AgOpenWeb steers as before with the node on the bus",
+         fmt("%.2f m off the line, worst wheel error %.1f deg, cut-off '%s'", w.tractor.x - w.aow.lineX, w.maxAbsErrDeg, st["steer"]["off"].str().c_str()));
+    // the wheel IMU made wrong (its gyro drifting 1 deg a second): the wheels still go where AgOpenWeb asks, by the WAS
+    w.wimu.driftDps = 1.0f;
+    w.aow.guide = false;
+    w.aow.setDeg = 5.0f;
+    w.run(8000);
+    st = w.status();
+    const float imuOff = fabsf((float)st["steer"]["wimu"]["angle"].num() - w.tractor.wheelDeg);
+    must("steers-by-was", w.engaged() && fabsf(w.tractor.wheelDeg - 5.0f) < 0.5f && (w.ki.imu == Imu::None || imuOff > 2.0f),
+         "With the wheel IMU's angle wrong, the wheels still go to the 5 deg AgOpenWeb asks (the WAS steers, never the wheel IMU)",
+         fmt("wheels %.2f deg, wheel IMU %.2f deg (%.1f off)", w.tractor.wheelDeg, st["steer"]["wimu"]["angle"].num(), imuOff));
+    w.aow.guide = true;
+    w.wimu.driftDps = 0.0f;
+    reportRules(w);
+}
+
+// The wheel IMU chosen on the Settings page as the wheel angle sensor (zWheelImu.ino, wasIsImu): no WAS on the board at
+// all (its plug out, the input floating), a Keya without a WAS too
+SCENARIO(User::Careful, "careful-wheel-imu-as-was",
+         "No WAS: the driver chooses the wheel IMU as the wheel angle sensor, drives a turn and a straight stretch, then AgOpenWeb steers by it; the choice survives a restart",
+         allKits())
+{
+    World w(kit);
+    w.wimu.fitted = true;
+    w.was.unplugged = true;
+    w.tractor.wheelbase = 3.20f;
+    if (w.ki.imu == Imu::None) { w.imu.kind = Imu::TM171; w.imu.on = true; }     // (it needs the tractor's own IMU)
+    if (w.ki.act == Act::Keya) w.aow.sc.singleWas = false;                       // a Keya without a WAS
+    w.startUp();
+    Json st = w.status();
+    must("default-was", st["steer"]["imuWas"].num() == 0, "Never chosen by itself: a node on the bus alone changes nothing", fmt("imuWas %g", st["steer"]["imuWas"].num()));
+    Http h = w.http("POST", "/api/settings", "wasFrom=2");
+    must("bad-value", h.code == 400, "A choice that does not exist is refused", fmt("HTTP %d", h.code));
+    size_t mark = w.aio.logMark();
+    h = w.http("POST", "/api/settings", "wasFrom=1");
+    w.run(300);
+    st = w.status();
+    must("chosen", h.code == 200 && h.json["settings"]["wasFrom"].num() == 1 && st["steer"]["imuWas"].num() == 1 && w.aio.logHas("[web] Wheel angle from the wheel IMU", mark),
+         "Settings, Wheel angle from: Wheel IMU is taken at once and said in the Messages", fmt("HTTP %d, %s", h.code, w.aio.logLine("Wheel angle from", mark).c_str()));
+    must("blocked-at-start", st["steer"]["imuBlock"].num() == 1 && !st["steer"]["imuWhy"].str().empty() && fabs(st["steer"]["was"].num()) < 0.01,
+         "Its angle is not known yet: autosteer blocked, the page says why, 0 deg sent and not a made-up angle",
+         fmt("%s, %.2f deg sent", st["steer"]["imuWhy"].str().c_str(), st["steer"]["was"].num()));
+    must("was-no-fault", !st["steer"]["wasBlock"].b && !st["steer"]["wasOut"].b && !st["steer"]["wasJump"].b && !st["steer"]["kzBlock"].b, "No fault of the WAS (or of the Keya's zero) is kept: it is not used");
+
+    // AgOpenWeb asks to steer while it is not known: nothing moves, the screen says why
+    mark = w.aio.logMark();
+    size_t smark = w.aow.screen.size();
+    engage(w, true);
+    w.run(3000);
+    must("not-steering", !w.engaged(), "AutoSteer pressed: it does not steer");
+    tell("told-why", w.aow.screenHas("wheel IMU", smark), "Says on AgOpenWeb's screen what the wheel IMU waits for", lastScreen(w));
+    engage(w, false);
+    w.run(300);
+
+    wheelImuLearn(w);
+    st = w.status();
+    must("free", st["steer"]["imuBlock"].num() == 0 && st["steer"]["wimu"]["state"].str() == "ready", "After a turn and a straight stretch its angle is known: autosteer free",
+         fmt("%s, block %g", st["steer"]["wimu"]["state"].str().c_str(), st["steer"]["imuBlock"].num()));
+    tell("told-ready", told(w, mark, smark, "Wheel IMU ready"), "Says so on AgOpenWeb's screen", lastScreen(w));
+    driveWheels(w, 25, 9700);           // round again, northwards for the line
+    driveWheels(w, 0, 10000);
+
+    w.aow.lineX = w.tractor.x + 0.5f;
+    steerFor(w, 8, 20000);
+    st = w.status();
+    must("steers", w.engaged() && fabsf(w.tractor.x - w.aow.lineX) < 0.15f && w.maxAbsErrDeg < 3.0f, "AgOpenWeb steers onto its line by the wheel IMU",
+         fmt("%.2f m off the line, worst wheel error %.1f deg, cut-off '%s'", w.tractor.x - w.aow.lineX, w.maxAbsErrDeg, st["steer"]["off"].str().c_str()));
+    must("angle-sent", fabs(st["steer"]["was"].num() - w.tractor.wheelDeg) < 0.7, "The angle sent to AgOpenWeb is the wheels'",
+         fmt("%.2f deg, wheels %.2f", st["steer"]["was"].num(), w.tractor.wheelDeg));
+    w.aow.guide = false;
+    for (float set : { 8.0f, -8.0f, 25.0f })     // gentle curves, and one as sharp as a U-turn
+    {
+        w.aow.setDeg = set;
+        w.run(7000);
+        must(fmt("goes-to%+.0f", set), w.engaged() && fabsf(w.tractor.wheelDeg - set) < 1.5f, "The wheels go to the angle AgOpenWeb asks",
+             fmt("asked %.0f, wheels %.2f deg", set, w.tractor.wheelDeg));
+    }
+    // soft ground in a sharp turn: the tractor turns only 60 % of what its wheels say, and the check against the GPS lets it
+    w.tractor.turnScale = 0.6f;
+    w.aow.setDeg = 32;
+    w.run(8000);
+    must("soft-ground", w.engaged(), "In a sharp turn on soft ground (the front wheels sliding) it steers on",
+         fmt("wheels %.1f deg, cut-off '%s'", w.tractor.wheelDeg, w.status()["steer"]["off"].str().c_str()));
+    w.tractor.turnScale = 1.0f;
+    // the choice cannot be changed under the driver's hands
+    h = w.http("POST", "/api/settings", "wasFrom=0");
+    must("refused-steering", h.code == 409, "Back to the WAS is refused while autosteer steers", fmt("HTTP %d %s", h.code, h.body.c_str()));
+    w.aow.setDeg = 0;
+    w.run(2000);
+    engage(w, false);
+    w.run(500);
+
+    // a restart: the choice is kept, the angle is learned again before it steers
+    w.aio.powerOff();
+    w.run(500);
+    mark = w.aio.logMark();
+    w.aio.powerOn();
+    w.run(8000);
+    st = w.status();
+    must("kept", st["steer"]["imuWas"].num() == 1 && st["steer"]["imuBlock"].num() == 1, "After a restart: still the wheel IMU, blocked until its angle is known again",
+         fmt("imuWas %g, block %g", st["steer"]["imuWas"].num(), st["steer"]["imuBlock"].num()));
+    tell("boot-line", w.aio.logHas("[boot] Wheel angle from the wheel IMU", mark), "The start-up Messages say it");
+    must("record", w.aio.dev.eeprom[288] == 0x57 && w.aio.dev.eeprom[289] == 0x41 && w.aio.dev.eeprom[290] == 1, "Saved in the EEPROM in a record of its own (address 288)",
+         fmt("%02X %02X %02X", w.aio.dev.eeprom[288], w.aio.dev.eeprom[289], w.aio.dev.eeprom[290]));
+    // a damaged record reads as the WAS
+    w.aio.powerOff();
+    w.aio.dev.eeprom[291] ^= 0x10;
+    w.run(500);
+    w.aio.powerOn();
+    w.run(8000);
+    st = w.status();
+    must("damaged", st["steer"]["imuWas"].num() == 0, "A damaged record reads as the WAS (the default)", fmt("imuWas %g", st["steer"]["imuWas"].num()));
+    w.http("POST", "/api/settings", "wasFrom=1");
+    h = w.http("POST", "/api/settings", "defaults=1");
+    must("defaults", h.code == 200 && h.json["settings"]["wasFrom"].num() == 0, "Restore defaults goes back to the WAS", fmt("wasFrom %g", h.json["settings"]["wasFrom"].num()));
+    reportRules(w);
+}
+
+SCENARIO(User::Careful, "careful-lsm6dsk320x",
+         "The LSM6DSK320X board (AiO_Micro45_IMU) in the BNO085 slot, SJ1 on I2C-SDA0: found on I2C, set up, its roll on the page, then steers",
+         { Kit::PumaCytron, Kit::F9pIbt2 })
+{
+    World w(kit);
+    w.imu.kind = Imu::Lsm;
+    w.startUp();
+    must("found", w.aio.logHas("[boot] IMU: LSM6DSK320X on I2C 0x6A (pins 18 / 19)"), "Found at start-up on I2C 0x6A", w.aio.logLine("IMU"));
+    must("set-up", w.lsm.fusing() && w.lsm.resets == 1 && w.lsm.reservedBitsKept && (w.lsm.main[0x01] & 0x80) == 0,
+         "Reset once, accelerometer, gyro and fusion on, SFLP_ODR's other bits kept, left on the main bank",
+         fmt("fusing %d, resets %u, bits kept %d, FUNC_CFG 0x%02X", (int)w.lsm.fusing(), w.lsm.resets, (int)w.lsm.reservedBitsKept, w.lsm.main[0x01]));
+    w.tractor.rollDeg = 4.0f;
+    w.run(500);
+    Json st = w.status();
+    must("type", st["tm"]["type"].str() == "LSM6DSK320X" && st["tm"]["port"].str() == "I2C 0x6A", "The page says LSM6DSK320X on I2C 0x6A",
+         st["tm"]["type"].str() + " " + st["tm"]["port"].str());
+    must("roll", fabsf((float)st["tm"]["roll"].num() - 4.0f) < 0.15f && st["tm"]["seen"].num() == 1,
+         "Its roll is the tractor's (4 deg, the half-precision quaternion read as the BNO085's)", fmt("%.2f deg", st["tm"]["roll"].num()));
+    must("no-restarts", st["tm"]["crcErr"].num() == 0 && !w.aio.logHas("silent for"), "Never called silent, never started again",
+         w.aio.logLine("LSM6DSK320X ("));
+    w.tractor.rollDeg = -2.5f;
+    steerFor(w, 8, 5000);
+    st = w.status();
+    must("steers", w.engaged() && fabsf((float)st["tm"]["roll"].num() + 2.5f) < 0.15f, "Steers with it, its roll follows the tractor's (-2.5 deg)",
+         fmt("engaged %d, roll %.2f", (int)w.engaged(), st["tm"]["roll"].num()));
+    reportRules(w);
+}
+
+// A Keya with no WAS (AgOpenWeb's A/D converter on "Differential"): the motor's position is the wheel angle. The Keya counts
+// from where it got its power, so with the wheels turned at power-on its count says nothing about straight ahead
+// (zKeyaZero.ino). Autosteer waits for the zero: the driver drives straight a few seconds, then it steers.
+SCENARIO(User::Careful, "careful-keya-no-was-zero",
+         "A Keya with no WAS, powered with the wheels 6 deg to the left: autosteer waits, the driver drives straight, the zero is found and it steers; the page's button sets it too",
+         { Kit::Um982Keya })
+{
+    World w(kit);
+    w.was.noLowWire = true;                    // nothing on the WAS plug
+    w.aow.sc.singleWas = false;                // 'Differential': the Keya is the wheel angle sensor
+    w.tractor.wheelbase = 3.20f;               // (the firmware's own until AgOpenWeb sends PGN 247)
+    w.keya.motorDeg = 6 * 15;                  // powered with the wheels 6 deg left, then put straight: straight reads +90 deg
+    w.startUp();
+    Json st = w.status();
+    must("blocked-at-start", st["steer"]["kzBlock"].b && !st["steer"]["kzKnown"].b, "No wheel zero after power-on: autosteer blocked",
+         fmt("kzBlock %d, kzKnown %d, angle sent %.1f deg (wheels straight)", (int)st["steer"]["kzBlock"].b, (int)st["steer"]["kzKnown"].b, st["steer"]["was"].num()));
+    // AgOpenWeb asks to steer while standing: nothing moves, its screen says why
+    size_t mark = w.aio.logMark(), smark = w.aow.screen.size();
+    const uint32_t enables0 = w.keya.enables;
+    engage(w, true);
+    w.run(3000);
+    must("not-steering", w.keya.enables == enables0 && !w.engaged(), "The Keya is not enabled while the zero is not known", fmt("enables %u -> %u", enables0, w.keya.enables));
+    tell("told-straight", told(w, mark, smark, "drive straight"), "Says on AgOpenWeb's screen to drive straight to find the zero", lastScreen(w));
+    st = w.status();
+    must("page-waits", st["steer"]["keya"]["zero"]["wait"].str() == "slow", "The page says what it waits for (standing: slow)", st["steer"]["keya"]["zero"]["wait"].str());
+    // the driver switches it off and drives straight at 3 km/h: 5 m take 6 s, so 3 s are not enough
+    engage(w, false);
+    w.tractor.kmh = 3;
+    mark = w.aio.logMark();
+    w.run(3000);
+    st = w.status();
+    {
+        Json z = st["steer"]["keya"]["zero"];
+        must("not-yet-3s", !z["known"].b && z["wait"].str() == "driving" && z["fill"].num() > 1.5 && z["fill"].num() < 3.0 && z["need"].num() == 5,
+             "After 3 s at 3 km/h (2.5 m) it is still driving its 5 m: not found yet",
+             fmt("known %d, wait %s, %.1f m of %.0f m", (int)z["known"].b, z["wait"].str().c_str(), z["fill"].num(), z["need"].num()));
+    }
+    w.run(4000);
+    must("found", w.aio.logHas("Keya wheel zero found driving straight", mark) && w.aio.logHas(" m in ", mark),
+         "Finds the zero after 5 m straight (about 6 s at 3 km/h)", w.aio.logLine("Keya wheel zero"));
+    st = w.status();
+    must("angle-right", st["steer"]["kzKnown"].b && !st["steer"]["kzBlock"].b && fabsf((float)st["steer"]["was"].num() - w.tractor.wheelDeg) < 0.6f,
+         "The angle sent is the wheels' (straight: 0 deg) and autosteer is free",
+         fmt("sent %.2f deg, wheels %.2f deg", st["steer"]["was"].num(), w.tractor.wheelDeg));
+    // now it steers onto the line from half a metre off
+    w.tractor.x = -0.5f;
+    engage(w, true);
+    w.run(4000);
+    const Http busy = w.http("POST", "/api/keya", "act=zero");
+    must("button-refused-steering", busy.code == 409, "The page's zero button is refused while autosteer is engaged", fmt("HTTP %d %s", busy.code, busy.body.c_str()));
+    w.run(16000);
+    must("steers", w.keya.enables > enables0 && fabsf(w.tractor.x) < 0.2f, "Steers onto the line", fmt("%.2f m off the line", fabsf(w.tractor.x)));
+    // stopped with the wheels straight: the page's button sets the zero too
+    engage(w, false);
+    w.tractor.kmh = 0;
+    w.run(1500);
+    w.tractor.wheelDeg = 0;
+    w.run(500);
+    mark = w.aio.logMark();
+    const Http b = w.http("POST", "/api/keya", "act=zero");
+    w.run(200);                                // the next steering loop takes the new zero; the Messages line reaches the USB
+    st = w.status();
+    must("button", b.code == 200 && st["steer"]["keya"]["zero"]["how"].num() == 2 && fabsf((float)st["steer"]["was"].num()) < 0.2f,
+         "The page's button 'The wheels are straight now' sets the zero", fmt("HTTP %d, how %g, angle %.2f deg", b.code, st["steer"]["keya"]["zero"]["how"].num(), st["steer"]["was"].num()));
+    tell("button-logged", w.aio.logHas("[web] Keya wheel zero set on the web page", mark), "The Messages say it", w.aio.logLine("Keya wheel zero"));
+    reportRules(w);
+}
+
+// The CAN tab (zCanMonitor.ino): what is heard on the bus, by identifier. A pretend steer-ready tractor's steering
+// controller (Case IH / New Holland, 0x0CACAA08, 50 Hz) on the same bus as the Keya: both are listed with their rate,
+// the page can name them; Clear empties the table; steering with the Keya goes on.
+SCENARIO(User::Careful, "careful-can-monitor",
+         "The CAN tab while steering with the Keya, a pretend Case IH steering controller on the bus too: both listed with their rate; Clear empties the table",
+         { Kit::Um982Keya })
+{
+    World w(kit);
+    w.startUp();
+    w.tractor.kmh = 8;
+    engage(w, true);
+    uint8_t c = 0;
+    auto controller = [&](uint32_t ms) {          // its curve message every 20 ms, a counter in byte 3
+        for (uint32_t t = 0; t < ms; t += 20)
+        {
+            fake::CanFrame f;
+            f.id = 0x0CACAA08; f.ext = true; f.len = 8;
+            f.buf[0] = 0x80; f.buf[1] = 0x7D; f.buf[2] = 0x10; f.buf[3] = c++;
+            w.aio.dev.canRx.push_back(f);
+            w.run(20);
+        }
+    };
+    controller(3000);
+    Http h = w.http("GET", "/api/can");
+    must("json", h.code == 200 && h.jsonOk, "GET /api/can answers with JSON", fmt("HTTP %d %s", h.code, h.body.substr(0, 200).c_str()));
+    double keyaHz = -1, ctlHz = -1, ctlChg = -1;
+    std::string ctlBytes;
+    for (const Json& f : h.json["list"].a)
+    {
+        if (f["id"].num() == 0x07000001 && f["x"].b) keyaHz = f["hz"].num();
+        if (f["id"].num() == 0x0CACAA08 && f["x"].b) { ctlHz = f["hz"].num(); ctlBytes = f["d"].str(); ctlChg = f["chg"].num(); }
+    }
+    must("keya-listed", keyaHz >= 40 && keyaHz <= 60, "The Keya's heartbeat is listed at about 50 Hz", fmt("%g Hz", keyaHz));
+    must("controller-listed", ctlHz >= 40 && ctlHz <= 60 && ctlBytes.rfind("80 7D 10", 0) == 0,
+         "The steering controller is listed at about 50 Hz with its last bytes", fmt("%g Hz, bytes %s", ctlHz, ctlBytes.c_str()));
+    tell("changed-byte", ((int)ctlChg & 8) != 0, "Its changing byte (byte 3, a counter) is marked", fmt("chg %g", ctlChg));
+    Json st = w.status();
+    must("short", st["steer"]["can"]["ids"].num() >= 2 && st["steer"]["can"]["hz"].num() >= 80, "The status carries the bus in short (identifiers, frame rate)",
+         fmt("ids %g, %g Hz", st["steer"]["can"]["ids"].num(), st["steer"]["can"]["hz"].num()));
+    const Http clr = w.http("POST", "/api/can", "act=clear");
+    h = w.http("GET", "/api/can");
+    must("clear", clr.code == 200 && h.jsonOk && h.json["list"].a.size() <= 2, "Clear empties the table (only what came after it)",
+         fmt("HTTP %d, %zu identifiers after", clr.code, h.json["list"].a.size()));
+    must("steering-on", w.engaged(), "Still steering with the Keya");
+    reportRules(w);
+}
+
+// "Record" on the CAN tab (zCanMonitor.ino canLogText): a busy tractor bus (three controllers, frames at 700 Hz beside the
+// Keya) read as the page does, answer after answer: every frame is there once, in order, with its time; one the chip lost is
+// counted; asked too late, the answer says from which frame on it still has them; steering with the Keya goes on.
+SCENARIO(User::Careful, "careful-can-record",
+         "The CAN tab's Record while steering with the Keya, frames at 700 Hz of a pretend tractor: every frame once, in order, with its time; lost ones counted",
+         { Kit::Um982Keya })
+{
+    World w(kit);
+    w.startUp();
+    w.tractor.kmh = 8;
+    engage(w, true);
+    uint32_t sent = 0;
+    auto traffic = [&](uint32_t ms) {            // 7 frames every 10 ms, their number in bytes 0-3
+        for (uint32_t t = 0; t < ms; t += 10)
+        {
+            for (int k = 0; k < 7; k++, sent++)
+            {
+                fake::CanFrame f;
+                f.id = k == 0 ? 0x613 : k == 1 ? 0x0CAC1CD2 : 0x18FF0000 + k; f.ext = k > 0; f.len = k == 0 ? 4 : 8;
+                memcpy(f.buf, &sent, 4);
+                w.aio.dev.canRx.push_back(f);
+            }
+            w.run(10);
+        }
+    };
+    traffic(1000);
+    const Http j = w.http("GET", "/api/can");
+    const uint32_t start = (uint32_t)j.json["row"].num(), missed0 = (uint32_t)j.json["missed"].num();
+    must("row", j.jsonOk && start >= sent && missed0 == 0, "The table's answer gives the next frame's number and no frame lost",
+         fmt("row %u after %u frames, missed %u", start, sent, missed0));
+
+    struct Row { uint32_t us, id, no; bool ext; size_t len; };
+    std::vector<Row> rows;
+    uint32_t from = start, first = 0, next = 0, missed = 0;
+    auto ask = [&](uint32_t n) {                 // one answer: how many lines, -1 = not as it should be
+        const Http h = w.http("GET", "/api/can?from=" + std::to_string(n));
+        if (h.code != 200 || h.body.size() < 33 || sscanf(h.body.c_str(), "%u,%u,%u", &first, &next, &missed) != 3 || h.body[32] != '\n') return -1;
+        int lines = 0;
+        for (size_t p = 33; p < h.body.size(); lines++)
+        {
+            const size_t e = h.body.find('\n', p);
+            if (e == std::string::npos || e - p < 17) return -1;
+            const std::string l = h.body.substr(p, e - p);
+            Row r;
+            r.us = (uint32_t)strtoul(l.substr(0, 8).c_str(), nullptr, 16);
+            r.ext = l[8] == 'x';
+            r.id = (uint32_t)strtoul(l.substr(9, 8).c_str(), nullptr, 16);
+            r.len = (l.size() - 17) / 2;
+            r.no = 0;
+            for (size_t b = 0; b < 4 && b < r.len; b++) r.no |= (uint32_t)strtoul(l.substr(17 + 2 * b, 2).c_str(), nullptr, 16) << (8 * b);
+            rows.push_back(r);
+            p = e + 1;
+        }
+        return lines == (int)(next - first) ? lines : -1;
+    };
+    const uint32_t sent0 = sent;
+    bool good = true, holes = false;
+    for (int k = 0; k < 40; k++)
+    {
+        traffic(250);
+        int n;
+        do { n = ask(from); good = good && n >= 0; holes = holes || first != from; from = next; } while (n >= 300);
+    }
+    must("answers", good && !holes, "40 answers in 10 s, as the page asks: each with its first line and as many frames as it says, none let go of between them");
+    uint32_t got = 0, keya = 0, wrong = 0;
+    bool order = true, kinds = true;
+    for (size_t i = 0; i < rows.size(); i++)
+    {
+        if (i && rows[i].us - rows[i - 1].us > 1000000) order = false;
+        if (rows[i].id == 0x07000001) { keya++; continue; }
+        if (rows[i].no != sent0 + got) wrong++;
+        got++;
+        if (rows[i].id == 0x613 ? (rows[i].ext || rows[i].len != 4) : (!rows[i].ext || rows[i].len != 8)) kinds = false;
+    }
+    must("every-frame", got + 21 >= sent - sent0 && wrong == 0, "Every frame of the tractor is there once and in order",
+         fmt("%u of %u, %u out of place", got, sent - sent0, wrong));
+    must("kinds", kinds && keya >= 450 && keya <= 550, "11-bit and 29-bit frames keep their kind and length; the Keya's frames (50 Hz) are there too", fmt("%u of the Keya", keya));
+    const uint32_t span = rows.empty() ? 0 : rows.back().us - rows.front().us;
+    must("times", order && span > 9000000 && span < 11500000, "Their times go forward and cover the 10 s", fmt("%.2f s", span / 1e6));
+
+    fake::CanFrame over;
+    over.id = 0x18FF0002; over.ext = true; over.len = 8; over.overrun = true;
+    w.aio.dev.canRx.push_back(over);
+    traffic(100);
+    ask(from);
+    must("lost-counted", missed == 1, "A frame the CAN chip lost is counted once", fmt("%u", missed));
+
+    from = next;
+    traffic(8000);                               // the page away for 8 s: more frames than are kept
+    const int late = ask(from);
+    must("asked-late", late > 0 && first > from && next > first, "Asked too late, the answer begins at the oldest frame it still has: the page counts the ones between",
+         fmt("asked %u, begins at %u", from, first));
+    ask(next + 1000000);
+    must("restarted", next < from + 1000000 && first == next, "Asked for a frame that is not there yet (the module restarted), it says where it is");
+    const Http bad = w.http("GET", "/api/can?from=12x");
+    must("bad-from", bad.code == 400, "A \"from\" that is not a number is refused (400)", fmt("HTTP %d", bad.code));
+    must("steering-on", w.engaged(), "Still steering with the Keya");
+    reportRules(w);
+}
+
+// ---------------------------------------------------------------- the Messages in AgOpenWeb's day log (UDP 9991)
+// One datagram: AOWLOG, 1, the module's name, the line's number, millis() now, millis() of the line, the text (tabs)
+struct DayLine { std::string name, text; unsigned long n = 0, now = 0, at = 0; bool good = false; };
+static DayLine dayLine(const std::string& d)
+{
+    DayLine l;
+    std::vector<std::string> f;
+    size_t from = 0;
+    while (f.size() < 6) { const size_t t = d.find('\t', from); if (t == std::string::npos) return l; f.push_back(d.substr(from, t - from)); from = t + 1; }
+    l.text = d.substr(from);
+    l.good = f[0] == "AOWLOG" && f[1] == "1" && d.find('\n') == std::string::npos;
+    l.name = f[2]; l.n = strtoul(f[3].c_str(), nullptr, 10); l.now = strtoul(f[4].c_str(), nullptr, 10); l.at = strtoul(f[5].c_str(), nullptr, 10);
+    return l;
+}
+
+SCENARIO(User::Careful, "careful-day-log", "The module's Messages go to AgOpenWeb's day log: from its start, each once, again when AgOpenWeb comes back, and nowhere with no AgOpenWeb",
+         { Kit::PumaCytron, Kit::Um982Keya })
+{
+    World w(kit);
+    w.startUp();
+    w.run(8000);
+    std::set<unsigned long> seen;
+    size_t bad = 0, twice = 0, elsewhere = 0;
+    unsigned long last = 0;
+    bool boot = false;
+    for (const auto& p : w.to9991)
+    {
+        const DayLine l = dayLine(p.line);
+        if (!l.good || l.name != "AiO tractor" || l.at > l.now) bad++;
+        if (!seen.insert(l.n).second) twice++;
+        if (p.dst != w.aow.ip) elsewhere++;
+        if (l.text.find("[boot]") != std::string::npos) boot = true;
+        last = l.n;
+    }
+    must("lines", !seen.empty() && bad == 0 && twice == 0 && last == seen.size(), "Its Messages go to UDP 9991, every line once and in order from the first",
+         fmt("%zu lines, the last number %lu, %zu bad, %zu twice; first: %s", seen.size(), last, bad, twice, w.to9991.empty() ? "none" : w.to9991[0].line.c_str()));
+    must("start-up", boot, "... the ones of its start too, from before AgOpenWeb said hello");
+    must("to-the-tablet", elsewhere == 0, "... only to the computer AgOpenWeb runs on (the address of its hello)", fmt("%zu elsewhere", elsewhere));
+
+    // steering does not notice: the loop is not held by a line
+    const uint64_t t0 = w.now();
+    steerFor(w, 8, 10000);
+    size_t close = 0;
+    for (size_t i = 1; i < w.to9991.size(); i++) if (w.to9991[i].ms >= t0 && w.to9991[i].ms - w.to9991[i - 1].ms < 20) close++;
+    must("one-at-a-time", close == 0, "One line at a time, 25 ms apart at least, while it steers", fmt("%zu closer", close));
+
+    // AgOpenWeb closed: nothing goes out; back again: the lines kept go again from the oldest
+    w.aow.on = false;
+    w.run(7000);
+    const size_t closed = w.to9991.size();
+    w.run(10000);
+    must("closed-nothing", w.to9991.size() == closed, "With AgOpenWeb closed nothing goes to UDP 9991", fmt("%zu more", w.to9991.size() - closed));
+    w.aow.on = true;
+    w.run(6000);
+    must("back-again", w.to9991.size() > closed && dayLine(w.to9991[closed].line).n <= last, "When AgOpenWeb is back the lines the module still has go again, the oldest first",
+         w.to9991.size() > closed ? w.to9991[closed].line : "none");
+}
+
+SCENARIO(User::Careful, "careful-day-log-implement", "The seed drill's GPS (Module role: Implement) sends its Messages to AgOpenWeb's day log too, and still nothing to the program's port",
+         { Kit::Um982Keya })
+{
+    World w(kit);
+    w.startUp();
+    w.http("POST", "/api/settings", "role=1");
+    w.http("POST", "/api/reboot", "");
+    w.runUntil([&] { return w.aio.boots == 2; }, 6000);
+    const uint32_t to9999 = w.netTo9999;
+    w.to9991.clear();
+    w.run(10000);
+    size_t mine = 0;
+    for (const auto& p : w.to9991) if (dayLine(p.line).good && dayLine(p.line).name == "AiO implement") mine++;
+    must("named", mine > 0 && mine == w.to9991.size(), "Its lines carry the name of its role: AiO implement", fmt("%zu of %zu", mine, w.to9991.size()));
+    must("nothing-to-9999", w.netTo9999 == to9999, "Nothing goes to AgOpenWeb's UDP 9999", fmt("%u", w.netTo9999 - to9999));
 }

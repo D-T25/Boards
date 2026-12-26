@@ -4,7 +4,7 @@ Teensy 4.1 firmware for the **AiO v4.5 boards** (Micro and Standard; both wire t
 
 It is the official AgOpenGPS AiO v4 Teensy firmware (`AIO_v4_Firmware_Keya_CANBUS_HPR_Dual_27.04.2025`) with the additions below.
 
-> **Not tried on a tractor yet:** the dual F9P, the Keya motor, steering with a BNO085. Check them on the bench first.
+> **Not tried on a tractor yet:** the dual F9P, the Keya motor, steering with a BNO085 or the LSM6DSK320X board. Check them on the bench first.
 
 **Contents:** [What it adds](#what-it-adds-to-the-official-aio-v4-firmware) · [Changelog](#changelog) · [Compiling and first install](#compiling-and-first-install) · [Web page](#web-page) · [GPS receiver](#gps-receiver) · [IMU](#imu-tm171-or-bno085) · [Dual F9P](#dual-f9p-second-f9p-on-the-gps2-port) · [Steering](#steering) · [Autosteer safety](#autosteer-safety) · [Network stack](#network-stack) · [Main loop](#main-loop) · [Inputs](#inputs) · [Output to the program](#output-to-the-program-udp-9999) · [Setting up](#setting-up) · [Compile-time settings](#compile-time-settings-top-of-zhandlersino) · [Messages](#messages) · [LEDs](#leds) · [Files](#files) · [XIAO ESP32C3 / ESP32S3](#xiao-esp32c3--esp32s3) · [Credits and licence](#credits-and-licence)
 
@@ -12,10 +12,10 @@ It is the official AgOpenGPS AiO v4 Teensy firmware (`AIO_v4_Firmware_Keya_CANBU
 
 | | Official AiO v4 | v4.5_AiO_WEB |
 |---|---|---|
-| **Web page on the module** | none | `http://192.168.5.126/`: status, messages, settings, GPS, IMU, Machine and Firmware tabs; refreshes once a second, never holds the Teensy up. |
+| **Web page on the module** | none | `http://192.168.5.126/`: status, messages, settings, GPS, IMU, Machine and Firmware tabs; refreshes at 1 Hz, never holds the Teensy up. |
 | **Firmware update** | over USB | from the page: a `.hex` file, or straight from GitHub. The running firmware stays if anything fails. |
 | **GPS receiver** | set up with AOGConfigOMatic on a PC | the Teensy finds the receiver's baud rate, identifies it (F9P, X20P, UM982, a second F9P), checks what it needs and loads the AgOpenGPS settings itself; u-blox and UM982 settings and a UM982 console on the page. |
-| **IMU** | BNO085 | TM171 or BNO085 (RVC or I2C), found at start-up. TM171: gyro and new-install calibration, set-up check with one-click fix, and its settings, all from the page. |
+| **IMU** | BNO085 | TM171, BNO085 (RVC or I2C) or LSM6DSK320X (I2C), found at start-up. TM171: gyro and new-install calibration, set-up check with one-click fix, and its settings, all from the page. |
 | **Output to the program** | `$PAOGI` / `$PANDA` | the same, plus the standard sentence set AgOpenWeb reads (`GGA`, `VTG`, `THS`, `HPR`), chosen automatically from the program's hello. |
 | **Autosteer safety** | kickouts | WAS voltage check (broken wire = autosteer blocked), a Keya cut by its own current when the wheel is held, Keya heartbeat lost = autosteer off, outputs off at once on a crash or a watchdog restart, and the reason autosteer went off on the program's screen. |
 | **Steering settings** | fixed in the code | on the page: minimum and maximum speed, soft start, kickout delay (pressure or current sensor). The wheelbase comes from AgOpenWeb; its maximum wheel angle and minimum steering speed are shown. |
@@ -28,8 +28,9 @@ It is the official AgOpenGPS AiO v4 Teensy firmware (`AIO_v4_Firmware_Keya_CANBU
 The board accepts:
 
 - **GPS**: UM982 (dual antenna), u-blox F9P / X20P (single antenna), or a second F9P on the GPS2 port
-- **IMU**: TM171 or BNO085
-- **steering**: hydraulic valve or motor through a Cytron or IBT2 driver, Danfoss valve, or Keya motor on CAN
+- **IMU**: TM171, BNO085 or LSM6DSK320X
+- **wheel angle**: a WAS, a Keya's own position, or an IMU on the wheel ([wheel IMU](#wheel-imu))
+- **steering**: hydraulic valve or motor through a Cytron or IBT2 driver, Danfoss valve, Keya motor on CAN, or a [tractor's own steering](#a-tractors-own-steering) through its CAN bus
 - **optional**: a Seeed XIAO ESP32C3 / ESP32S3 on the GPS2 port (the port takes the XIAO or the second F9P, one at a time)
 
 ## Changelog
@@ -38,6 +39,13 @@ One row per day, in short; the details are in the sections of this file (the lin
 
 | Date | What changed |
 |---|---|
+| 25 Dec 2026 | The Messages go to [AgOpenWeb's day log](#the-messages-in-agopenwebs-day-log) as they are written (UDP 9991): a whole day is kept there, not the last 60 lines. Both roles. Rates in Hz on the page and in the log (CAN, IMU, start direction test). |
+| 24 Dec 2026 | Page: no text leaves its card any more. A long value (RTCM corrections, Connections, Machine module, Sprayer) now goes on to the next line ([radio corrections](#radio-corrections-for-an-implements-gps)). |
+| 23 Dec 2026 | [Start direction test](#start-direction-test): with a TM171 or an LSM6DSK320X, the IMU's accelerometer says at each start whether the tractor went forward or in reverse; two antennas say if it was right. It only measures, off by definition. |
+| 22 Dec 2026 | [Wheel IMU](#wheel-imu) can [steer instead of the WAS](#steering-by-it), off by default. [A tractor's own steering](#a-tractors-own-steering) through its CAN bus, 8 brands, off by default. [CAN tab](#can-tab): a recording. Tabs and cards show [only with something on them](#the-tabs). One antenna: [backing out first](#steering-by-it) works. |
+| 21 Dec 2026 | [Roll check](#roll-check) of the IMU against the two antennas (only a warning). [Keya without a WAS](#keya-without-a-was): autosteer waits until the wheel zero is found driving straight, or set on the page. New [CAN tab](#can-tab) that only listens. |
+| 19 Dec 2026 | [Receiver firmware update](#receiver-firmware-update-over-the-network-gps-tab): a second X20P updated by the .bat; it stayed silent after Stop until a power cut, so the card and the .bat now say so. [Wheel IMU](#wheel-imu): the card says which IMU the node uses. |
+| 18 Dec 2026 | [Wheel IMU](#wheel-imu): a TM171 on the knuckle (CAN 0x300) gives a second wheel angle, shown and logged, never used to steer. [LSM6DSK320X on I2C](#imu-tm171-or-bno085): the AiO_Micro45_IMU board in the BNO085 slot. |
 | 16 Dec 2026 | [Receiver firmware update](#receiver-firmware-update-over-the-network-gps-tab): the card closed on the right firmware; program and file on their own lines; ubxfwupdate.exe and UBX113.bin from AOGConfigOMatic, no u-center 2; a .bat to double-click that checks the files and the bridge. |
 | 13 Dec 2026 | [Receiver firmware update over the network](#receiver-firmware-update-over-the-network-gps-tab): u-blox's `ubxfwupdate` on a PC updates the receiver through the module (TCP 2218, safeboot: X20P 2.11 to 2.12 in 38 s); the card gives the command; UBX messages in the Messages. |
 | 12 Dec 2026 | The tractor's module shares its radio's RTCM on the network (UDP 2233) for the implement's GPS, not while NTRIP arrives too ([radio corrections](#radio-corrections-for-an-implements-gps)). [Settings](#settings): Module role card just before Board LEDs. Title: Tractor or Implement ([Web page](#web-page)). |
@@ -139,6 +147,9 @@ later they keep its role. Until 12 Dec 2026 both read *Teensy 4.1 Settings*, and
 
 Dark or light: the ☀ / ☾ button at the top (remembered by the browser), otherwise the device's setting.
 
+**Guide**, beside it, opens [the guide with pictures](https://renatorgr.github.io/AgOpenWeb-Fork-Doc/modules/steer-module-page/) at the
+section of the tab in view, in a new browser tab (needs internet).
+
 Every question the page asks opens in a box of the page itself, not a browser pop-up: write to the TM171, load the receiver's settings, switch the WAS check off, install firmware, restart…
 
 - Inside an AgOpenWeb web card the browser's pop-ups show nothing, so those buttons did nothing there (official `Docs/ADD_ON_CARDS.md`: the card's frame has no `allow-modals`).
@@ -147,7 +158,7 @@ Every question the page asks opens in a box of the page itself, not a browser po
 
 ### The dot at the top
 
-The dot left of the title is checked every second:
+The dot left of the title is checked at 1 Hz:
 
 - **green**: the module answers the page, and a program (AgOpenWeb or AgOpenGPS) talks to it: a packet on UDP 8888 in the last 5 s
 - **orange**: the module answers, but no program talks to it (closed, or on another network)
@@ -159,7 +170,7 @@ The XIAO, sprayer and seed drill pages use the same three colours since 23 Nov 2
 
 ### An old page in the browser
 
-The page carries the date its own firmware was compiled, and compares it with the one the module reports every second.
+The page carries the date its own firmware was compiled, and compares it with the one the module reports at 1 Hz.
 
 - When they differ, the page on the screen is an old one. This was seen on 11 Nov 2026 in Firefox after an update: the cards showed the new firmware's data, the top bar was still the old one until a refresh.
 - The page then fetches itself again at an address the browser has never seen (`/?b=<build date>`), so no kept copy can answer.
@@ -171,12 +182,26 @@ After an update or *Go back* asked from the page, the page takes the module as r
 
 ### The tabs
 
+A tab or a card shows once it has something to show or to set, and it then stays: a part that goes silent is a fault to look at, never hidden. Seen from the module's last start:
+
+| What | Shows |
+|---|---|
+| **CAN** tab | with the first frame heard on the CAN bus, or with a [tractor's own steering](#a-tractors-own-steering) or the [wheel IMU](#steering-by-it) chosen in Settings. Nothing heard yet, while wiring it: the **CAN tab** link in Settings, *Tractor's own steering*, opens it |
+| **IMU** tab | with a TM171, the only IMU with something to set up there. Status shows any IMU, and says when none is found |
+| **Machine** tab | with a machine module heard on the network; its Sprayer card with PGN 160 |
+| XIAO card (Status) | with the XIAO's first hello. Settings, *GPS2 port*, says what the port has, and what to check when a XIAO is fitted and not found |
+| Dual-antenna heading (Status, and its settings) | with two antennas |
+| Wheel IMU (Status) | with its node heard |
+| Rows on Status: the radio's details, the Keya's *Angle from the GPS* | once the radio has received something; with a Keya |
+
+An implement's GPS shows less: [Implement mode](#implement-mode).
+
 **Status**
 
-- Warnings at the top: WAS blocking autosteer, WAS check off, simulator mode on, no ADS1115, restarted after a fault, receiver at the wrong baud rate, IMU frozen, Teensy hot.
+- Warnings at the top: WAS blocking autosteer, a Keya without a WAS waiting for its [wheel zero](#keya-without-a-was), WAS check off, simulator mode on, no ADS1115, restarted after a fault, receiver at the wrong baud rate, IMU frozen, the IMU's roll away from the antennas' ([roll check](#roll-check)), Teensy hot.
 - GNSS.
 - Steering, with the distance to the guidance line the program sends. Folded under it, the steering settings received from the program: its maximum wheel angle and minimum steering speed are shown only, the firmware keeps its own limits.
-- Dual heading (not with one antenna, nor while the receiver is not identified yet after a start, unless a second F9P or an HPR is there), IMU.
+- Dual heading (not with one antenna, nor while the receiver is not identified yet after a start, unless a second F9P or an HPR is there), with the [roll check](#roll-check) and its **Learn the roll check again** button; IMU.
 - Connections: network, the sentences sent to the program, what the receiver sends.
 - Corrections, the XIAO.
 - The temperatures the parts report, each on its card: the u-blox receivers, the TM171, the XIAO (the Teensy's is on the Firmware tab).
@@ -185,7 +210,7 @@ After an update or *Go back* asked from the page, the page takes the module as r
 
 **Settings**: the settings below, and **Notes about this installation**: a free-text box (wiring, calibration values, what was changed and when). It is saved in the Teensy, kept through firmware updates and put in the diagnostic report. The box and its Save button stay off until the page has read the notes from the module (open the tab again if it could not), so a page that read nothing cannot save an empty note over them.
 
-**IMU**: the IMU found. With a TM171: gyro calibration, new install calibration, set-up check with "Fix TM171 setup", and the TM171 settings (requires the TX5 wire).
+**IMU**: only with a TM171: gyro calibration, new install calibration, set-up check with "Fix TM171 setup", and the TM171 settings (requires the TX5 wire).
 
 **GPS**: the receiver (model, firmware), the receiver check, the u-blox or UM982 settings, and a UM982 console (a command and its replies for 5 s; `FRESET`, `UNLOG` and baud rate changes ask first). The UM982 settings and console show only once the receiver is identified as a Unicore: not with a u-blox, and not in the first seconds after a start, before the receiver has answered.
 
@@ -203,6 +228,8 @@ After an update or *Go back* asked from the page, the page takes the module as r
 - The Sprayer card (pressure, flow, total litres, main switch) appears once PGN 160 arrives. With every machine module silent its last readings stay, all four in orange (before 5 Dec 2026 only the pressure was: the flow, the total and the main switch read as fresh).
 - Only to look at.
 
+**CAN** ([CAN tab](#can-tab)): the [tractor's own steering](#a-tractors-own-steering), what the module hears on the CAN bus, by identifier, and, for a tractor not on the list, a recording of all of it in one file. It only listens.
+
 **Firmware**:
 
 - **Teensy firmware**: installed (name and build date), on GitHub, the previous one kept, **Install from GitHub**, **Install from a file…**, **Go back to the previous firmware** ([update](#firmware-update-over-the-network)).
@@ -217,7 +244,7 @@ After an update or *Go back* asked from the page, the page takes the module as r
 
 ### Refreshing
 
-- The page refreshes once a second.
+- The page refreshes at 1 Hz.
 - When the Teensy restarts, the page reloads itself on the same tab.
 - The module never waits for a browser for more than 3 s, so steering and GNSS keep running.
 - Opening the page does not hold the steering either (since 3 Nov 2026; before, a page load held the loop for about 0.1 s). The browser keeps the page of each build and only asks whether it changed. When it has to be sent, the module sends it in small pieces between steering loops.
@@ -226,6 +253,8 @@ After an update or *Go back* asked from the page, the page takes the module as r
 
 Saved in the Teensy's EEPROM (address 200, away from the AgOpenGPS steer settings), applied at once, kept through firmware updates.
 
+- Each setting has a short text under its name, here and on the GPS tab; this section and the guide (the **Guide** button at the top) say
+  more. On the other tabs the long notes are behind a **?** on the card's title.
 - The notes box at the bottom of the tab has its own place in the EEPROM (address 1024, up to 1200 bytes: an accented letter takes 2) and its own Save button.
 - The defaults are the `#define`s at the top of `zHandlers.ino` (the Steering card's: at the top of `Autosteer.ino`).
 
@@ -234,13 +263,15 @@ Saved in the Teensy's EEPROM (address 200, away from the AgOpenGPS steer setting
 | Operating mode | automatic | see [below](#operating-mode-and-simulator) |
 | Simulator (Operating mode card) | off | **For the program's simulator only**; see [below](#operating-mode-and-simulator) |
 | Accept a float heading (HPR QF 5) | yes | No = only QF 4 (fixed). UM982 only; the dual F9P always needs RTK fixed. |
-| Maximum wait for the VTG and heading after the GGA | 60 ms | 20-100 ms. |
+| Longest wait for the heading (after the GGA) | 60 ms | 20-100 ms. |
 | Swap roll and pitch (IMU) | no | IMU turned 90° on the board. |
 | Yaw direction (IMU) | automatic | Learned in turns, or set to +1 / −1. Once you know it, set it: the IMU heading is then usable from start-up. |
 | GPS2 port | automatic | automatic or off; 460800 baud; see [below](#gps2-port) |
 | Check the WAS sensor | on | Off only on a bench without a WAS (see "WAS check"). Asks first. |
 | Watchdog | on | Off from the next start. |
 | UM982 antennas | two | Set on the GPS tab. One: no dual heading card, `ConfigUM982S.txt`; two: `ConfigUM982D.txt`. |
+| Wheel angle from (Steering) | WAS | WAS (or a Keya without one) or Wheel IMU; its own place in the EEPROM (288), applied at once; see [Steering by it](#steering-by-it) |
+| Tractor's own steering (Steering) | none | none, or the brand of a tractor sold ready for autosteer; its own place in the EEPROM (292), applied at once. Asks first. See [A tractor's own steering](#a-tractors-own-steering) |
 | Minimum speed (Steering) | 0.2 km/h | 0.1-3 km/h. Below it (the program's speed) the wheels are not turned. |
 | Maximum speed (Steering) | 25 km/h | 10-40 km/h. Above it autosteer is cut. |
 | Soft start (Steering) | off | 0.2-1 s; see [below](#soft-start) |
@@ -291,9 +322,9 @@ For a pressure or current sensor, and a [Keya's own current](#keya-kickout) too 
 How often the wheel angle is read and the valve / motor output updated: every 25 or 10 ms.
 
 - 100 Hz is what the AiO 26 firmware runs, and what AgOpenWeb's steering packets come at.
-- At 100 Hz the WAS (ADS1115) is read at 250 samples a second (4 ms each, 128 at 40 Hz).
+- At 100 Hz the WAS (ADS1115) is read at 250 Hz (4 ms each, 128 Hz at 40 Hz).
 - The program's gains are per degree, not per loop, so they stay the same.
-- A Keya gets its command 100 times a second (untested).
+- A Keya gets its command at 100 Hz (untested).
 - Try it once the tractor steers well at 40 Hz.
 - Applied at once. The [boot] / [web] Steering lines and the Steering card say the rate.
 
@@ -558,7 +589,7 @@ New firmware for the receiver without opening the box. A u-blox receiver takes i
   "%USERPROFILE%\Downloads\ubxfwupdate.exe" -p 192.168.5.126:2218 -b 460800:9600:460800 --no-fis 1 -s 1 -t 1 -C 1 -R 1 -v 2 "%USERPROFILE%\Downloads\UBX113.bin"
   ```
 
-  `-p` the module on 2218 (the program asks it for each speed); `-b` the receiver's speed now (the card's "Speed for port 2218"), the safeboot speed and the image's; `-s 1 -t 1` safeboot and its training sequence (without them the X20P stops at "Failed flash retention"); `-C 1` chip erase; `-R 1` restart at the end. The file: X20P, the newest HPG from u-blox's ZED-X20P page; F9P, HPG 1.13 (`UBX113.bin`), also for a new F9P that came with a newer HPG (Renato, 16 Dec 2026: the newer firmware sends only 5 Hz); a whole path in the file box is used as it is. None for the UM982 (Unicore). After Stop the receiver is on its factory settings (38400) and the Teensy loads the AgOpenGPS ones itself.
+  `-p` the module on 2218 (the program asks it for each speed); `-b` the receiver's speed now (the card's "Speed for port 2218"), the safeboot speed and the image's; `-s 1 -t 1` safeboot and its training sequence (without them the X20P stops at "Failed flash retention"); `-C 1` chip erase; `-R 1` restart at the end. The file: X20P, the newest HPG from u-blox's ZED-X20P page; F9P, HPG 1.13 (`UBX113.bin`), also for a new F9P that came with a newer HPG (Renato, 16 Dec 2026: the newer firmware sends only 5 Hz); a whole path in the file box is used as it is. None for the UM982 (Unicore). After Stop the receiver is on its factory settings (38400) and the Teensy loads the AgOpenGPS ones itself. On 19 Dec 2026 Hz X20P (2.11 to 2.12 with the .bat and AOGConfigOMatic's ubxfwupdate 24.11, "SUCCESS") stayed silent after Stop (it answered at 460800 but sent no data and was not identified for a minute) until the board's power was cut for 10 s; then it came back at 38400 and the Teensy loaded X20P.txt by itself. So step 4 on the card and the .bat's last line say: no receiver data a minute after Stop, cut the board's power for 10 s.
 - A speed change (the PC's on 2217, the card's or `ubxfwupdate`'s on 2218) waits until the bytes the PC sent before it have left at the old speed (at most 256 bytes wait in the UART: 0.27 s at 9600). Meanwhile the PC's next bytes wait; the loop and the page go on. On 2218 a speed asked while the one before still waits for the PC's bytes comes after it, in order, once the bytes between them have left too (a third one meanwhile is refused), so the receiver never misses one. While a PC is on the bridge, only that PC may ask `ubxfwupdate`'s speeds. A transmit purge from the PC drops what had not reached the UART yet.
 - **Training sequence**: a u-blox receiver in safeboot (or in its boot ROM) wakes on `0x55 0x55` at 9600 and wants 2 ms of silence before the next message. Over the network the PC's pause can be lost (both come in one packet), so the bridge makes it again: after a run of two or more `0x55` the next bytes wait until those have left the UART, then 3 ms more (in an image a false one costs a few ms).
 - **What passed, in the Messages**: for 3.5 s after each speed change the PC asks, up to 6 lines each way with the first 12 bytes (`to the receiver 2 bytes 55 55, then a pause`, `from the receiver 28 bytes B5 62 ...`), then a count (`the receiver said nothing` when it did not answer; bytes still waiting for the PC are named). The receiver's bytes thrown away (a new PC, a purge) count too, and a transmit purge that drops the PC's bytes says so. Make the report before Stop: Stop restarts the Teensy and the Messages start again.
@@ -577,7 +608,8 @@ At start-up the firmware looks for:
 1. **Serial5** at 115200 for 1.5 s: a **TM171** or a **BNO085 in RVC mode** (jumper SJ1).
 2. Then a **BNO085 on I2C** (pins 18 / 19), at 0x4A or 0x4B; up to 3 tries.
    - When something answers there but not as a BNO085 (a BNO085 that kept running while the Teensy restarted by software): 3 more tries from the loop, 10 s apart, with autosteer off (since 3 Nov 2026).
-3. Nothing: `[boot] IMU NOT detected`. Serial5 is still listened to, so an IMU that starts later is picked up then.
+3. Then an **LSM6DSK320X on I2C** at 0x6A or 0x6B: the `AiO_Micro45_IMU` board in the BNO085 slot (since 18 Dec 2026, see below).
+4. Nothing: `[boot] IMU NOT detected`, and a second line: an I2C IMU in the slot needs SJ1 on I2C-SDA0 and SLC bridged. Serial5 is still listened to, so an IMU that starts later is picked up then.
 
 **Axes**
 
@@ -590,6 +622,14 @@ At start-up the firmware looks for:
 
 - Counted from its own start since 3 Nov 2026.
 - Before, it was started again once at every boot for nothing ("silent for 3 s" right after being found), which held the loop for up to 1.5 s.
+
+**LSM6DSK320X on I2C** (since 18 Dec 2026): the small board [`AiO_Micro45_IMU`](../../AiO_Micro45_IMU/README.md) in the AiO v4.5 Micro's BNO085 slot.
+
+- On the AiO, as for a BNO085 on I2C: SJ1 on I2C-SDA0 (not RVC-RX5) and SLC bridged. An AiO changed for a TM171 must be changed back.
+- The chip does its own sensor fusion (ST's SFLP: gyro and accelerometer, a game rotation vector, no magnetometer). At start-up the Teensy resets it, sets the accelerometer and gyro to 240 Hz (8 g and 500 dps, for a tractor's shocks) and the fusion to 120 Hz, and reads its quaternion (four half-precision floats) every 10 ms.
+- Roll, pitch and yaw as from a BNO085 on I2C: the board puts the chip's X and Y axes where the Adafruit BNO085 has its own (arrows on the board). Check the roll's sign once on the bench.
+- Silent for 3 s (no answer, or zeros after a dip in its power) with autosteer off: set up again, at most every 10 s; the IMU card counts these restarts.
+- The registers and steps follow ST's `lsm6dsk320x-pid` driver. **Not tried with a real chip yet**; the Teensy harness has a pretend one (`careful-lsm6dsk320x`, `lsm6dsk320x-unplugged`, `lsm6dsk320x-lost-steering`, `lsm6dsk320x-sj1-on-rvc`).
 
 **A frozen IMU** (since 3 Nov 2026): roll and heading stay **exactly the same for 3 s while the tractor drives above 2 km/h**. That is a hung sensor that still sends packets, which the "no data" checks cannot see.
 
@@ -606,6 +646,35 @@ At start-up the firmware looks for:
 - It needs "Status output" on in the TM171 settings, like the temperature (the AgOpenGPS set-up has it on).
 - If it stays at 3 or lower with the tractor parked for a few minutes, run **Calibrate gyro** (below) and see if it rises.
 - Nothing is cut or sent to the program because of it: it is only shown.
+
+### Roll check
+
+Since 21 Dec 2026. **With two antennas side by side** (a UM982, or a second F9P) and an IMU, the module compares the IMU's roll with the roll the two antennas measure (from their height difference: noisy, but it never drifts).
+
+Why: on 10 Dec 2026 the AiO box had tipped about 6° in the cab. The roll sent to the program was 6° off, the tractor and the seed drill ran about 25 cm to one side, and only the drill's gaps and overlaps showed it.
+
+**How it learns**, by itself, while driving or standing, after the first start:
+
+1. **Which way the IMU's roll counts** (its mounting; the program's Roll invert is not sent to the module): from how the two move together on side slopes. At least 60 counted seconds, with both swinging (about 1° or more) and following each other.
+2. **The normal difference** between the two (antennas minus IMU): averaged over 180 counted seconds. Saved in the module (EEPROM 264), so the check works right after the next start.
+
+A second counts only with the dual heading RTK fixed, the IMU sending and not frozen, below 20 km/h and not turning (more than 2°/s): an IMU's roll leans in a turn and on a bumpy road. Without side slopes it simply waits; the page shows the seconds counted.
+
+**Then it checks**: the difference, averaged over about a minute, against the normal one.
+
+- More than **1.5° away for a minute**: "Roll check: IMU 4.0 deg off the antennas. Box moved?" on the program's screen, again every minute while it lasts; a warning at the top of the Status tab; `WARNING` in the Messages.
+- Back within 1° for a minute: "Roll check OK again".
+- 1.5° is about 8 cm sideways at 3 m of antenna height.
+
+**Only a warning**: the roll sent to the program is never changed, and autosteer goes on. Put the box back where it was. After moving the box or an antenna **on purpose**: zero the roll in the program again, then press **Learn the roll check again** on the Dual-antenna heading card (Status tab). It forgets the saved values and learns again.
+
+**Not possible**:
+
+- Antennas one behind the other measure the pitch, not the roll: the two never follow each other, so the check keeps learning and never warns.
+- If the two keep spreading apart while learning (three times), the card says "not possible" until Learn again or the next start.
+- Another IMU, or another axis ("Use Y axis" in the program, "Swap roll and pitch" on the page): learned again.
+
+The Teensy harness drives it (`careful-roll-check`, `careful-roll-check-lengthwise`, `roll-check-box-tipped`: a 4° tip is on the screen 90 s later, "OK again" 130 s after it is put back). The idea comes from DanielSGAB's TFF firmware ("Auto Roll Adjust", which corrects the roll by itself); here it only warns.
 
 ### TM171 gyro calibration from the page
 
@@ -683,7 +752,7 @@ A baud rate other than 115200, or settings that differ from the AgOpenGPS set-up
 
 - a warning at the top of the Status page and in the IMU card (and tab)
 - a `[status]` line
-- a message on the AgOpenWeb / AgOpenGPS screen once a minute ("TM171 not set up for AgOpenGPS: module page, IMU tab, Fix TM171 setup")
+- a message on the AgOpenWeb / AgOpenGPS screen once a minute ("TM171 not set up: module page, IMU tab, Fix TM171 setup")
 
 **Fix TM171 setup**:
 
@@ -693,6 +762,51 @@ A baud rate other than 115200, or settings that differ from the AgOpenGPS set-up
 - Nothing is written without that click.
 - The settings must have been read first, so the TX5 wire is needed. Without it the page can only warn.
 
+
+### Start direction test
+
+With one antenna, AgOpenWeb and AgOpenGPS take the first metres after a start as forward: a tractor that backs out of the
+shed first is turned round on the map until it drives forward. This test checks whether the IMU's accelerometer can tell
+forward from reverse at the start itself. **It only measures**: nothing is sent to the program, nothing changes in the
+steering. A later step (AgOpenWeb) may use it once it is known to work on real tractors.
+
+IMU tab › **Start direction test** › *Switch on* (off by definition; the choice is kept, EEPROM 296). It needs:
+
+- a **TM171** with its RX wired to the Teensy TX5 (pin 20): the test switches on its raw data output (switch bit 6, the gyro
+  and the accelerometer, 25 Hz) **for this session only**: never saved in the TM171, so a power-off puts it back
+  as it was. Never written while autosteer is engaged (it waits). If the roll, pitch and yaw come at under 80 % of their
+  rate for 5 s with it on, it is switched off again for the session and the card says why. *Switch off* switches the raw
+  output off again.
+- or an **LSM6DSK320X** on I2C (the AiO_Micro45_IMU board): its gyro and accelerometer registers, read at 25 Hz.
+- The BNO085 sends no raw data here: the card does not show.
+
+At each start from standstill (3 s under 0.1 m/s, then 0.1 m/s or more):
+
+1. The zero: the mean of the samples from 3 to 2 s before the start (gravity, the sensor's bias, how the box sits).
+2. Up is the zero's direction; forward is the IMU's X axis (Y with *Use Y axis* in the program or *Swap roll and pitch*
+   on the page), made level.
+3. The acceleration forward, minus the zero, plus g times the nose-down turn the gyro saw since the start (a tractor's
+   rear squats as it pulls away: the accelerometer tips nose up and part of gravity would read as speeding up), is
+   added up into a speed from 2 s before the start.
+4. At 1.5 km/h (where AgOpenWeb takes its first heading) it is compared with the GPS speed: `k` = the accelerometer's
+   speed over the GPS's. A size of 0.5 to 1.5: forward or reverse by its sign; else *can't tell*.
+
+Which way the IMU's X axis points in the cab is not known: the card counts the answers **along** and **against** it. With
+two antennas the card also counts the starts that were the **same way** as the antennas' answer (their course against
+their heading) and those the **other way round**. All the same way, or all the other way round (the box turned round): it
+works. Mixed: it does not. Each start is a `[status] Start direction test:` line in the Messages, with its numbers.
+
+The gyro's unit (documented rad/s) is checked against the IMU's own yaw in each turn of 15 deg or more; the card says
+which it found.
+
+Tested on the harness's pretend tractor only (soft and brisk starts both ways, a 6 deg slope, the box turned round, the
+engine shaking, a tractor that squats a lot). On a real tractor: open, see the hand test. Not known yet: whether the
+TM171 keeps its 25 Hz roll, pitch and yaw with the raw output on (the card shows both rates), and how much engine
+vibration it takes.
+
+A patent (Leica Geosystems, US8798925B2 / EP2596380B1, until July 2031) covers aligning an IMU at start-up and turning its
+heading round by 180 deg, and names this linear acceleration test. This firmware aligns nothing and sends nothing to
+the program; a use in the program is a separate step and needs that patent looked at first.
 
 ## Dual F9P: second F9P on the GPS2 port
 
@@ -734,6 +848,9 @@ The receiver check can load `DualPosition.txt` and `DualRelPos.txt` into them.
 
 **A GNSS receiver on the GPS2 port while the port is off** (valid NMEA or UBX arriving): Status says to set **GPS2 port** to automatic. While autosteer is on, Status says it becomes the second F9P once autosteer is off.
 
+**The only receiver plugged into the GPS2 port by mistake** (NMEA there, nothing valid on the GPS port): 15 s after the start-up the program's screen says
+`GPS receiver on the GPS2 port: move it to GPS`, and the Status tab warns of it.
+
 **The heading sent**:
 
 - `relPosHeading` **+ 90°** (antennas left and right, as in the AiO firmware), used only with RTK fixed between the antennas.
@@ -757,10 +874,7 @@ The output follows the program's steer settings ("Motor driver" and the rest):
 - **Kickout**: with **Current Turn** on in the program, the motor's own current is compared with the program's limit, and a wheel turned by hand against the motor cuts at once ([Keya kickout](#keya-kickout)).
 - **A motor fault** (over voltage, stall, hall failure, ...) turns autosteer off and is named in the messages.
 - **No heartbeat for 0.5 s** (cable, plug, power) turns autosteer off and blocks it until the heartbeat is back, as in the AiO 26 firmware.
-- **Without a WAS** (WAS set to "differential" in the program): the wheel angle comes from the Keya's position, corrected slowly above 1.2 km/h with the angle the GPS heading gives.
-  - The wheelbase comes from AgOpenWeb's vehicle settings (PGN 247, sent when the program starts, when the vehicle changes and when the Teensy restarts).
-  - Until it arrives, and with AgOpenGPS, the firmware uses `WHEELBASE_M` (main .ino, 3.20 m).
-  - The Steering settings card shows which one is in use.
+- **Without a WAS** (WAS set to "differential" in the program): the wheel angle comes from the Keya's position, with a zero found driving straight ([Keya without a WAS](#keya-without-a-was)).
 
 **For every driver, as in the AiO firmware:**
 
@@ -818,6 +932,26 @@ rod's side holds less oil), and a valve can need more PWM to start one way than 
 - The web page, Steering card, shows them in «Settings received from the program» (Left / right), and the Messages
   get one line when they change.
 
+### Keya without a WAS
+
+With the program's WAS set to **Differential** and a Keya on the CAN bus, nothing is read from the WAS plug: the wheel angle
+is the Keya's position ÷ counts per degree (`zKeyaZero.ino`). The Keya counts from where the motor was when it got its power,
+so its count says nothing about where straight ahead is.
+
+- **Until the zero is known, autosteer is blocked.** That is after every start of the module, and after the Keya's heartbeat
+  was lost (it may have lost its power and started counting from 0 again).
+  - When the program asks to steer, its screen says *Keya without WAS: drive straight 5 m to find the zero*.
+  - The Status tab shows a warning, and the Steering card a **Wheel zero (no WAS)** row: what it waits for.
+- **Found driving straight**: forward, above **2.5 km/h**, the steering wheel held still (the motor within 1°), for **5 m** (and at least 2 s): about 7 s at 2.5 km/h, 2 s at 9 km/h.
+  - The wheel angle the GPS heading gives (the dual heading's turn, or the aligned IMU's, and the speed), averaged over those 5 m, must be within 2°.
+  - That average is the wheelbase × the heading's change over the 5 m ÷ 5 m, so the noise of each epoch cancels and only the heading's error at the two ends is left: about 0.2° with two antennas, at any speed. A time instead (2 s) would give 0.3-0.6° at 2.5 km/h.
+  - The Messages say *Keya wheel zero found driving straight*, and the program's screen that autosteer can be engaged (or, with a steer switch left on, to switch it off and on).
+- **Then it follows** the GPS wheel angle slowly (20 s), forward, while the wheels are within 10°, for the motor's slow slip. Before 21 Dec 2026 this was all there was: the power-up position was taken as straight ahead, so with the wheels turned when the tractor was started autosteer could start several degrees wrong.
+- **The wheels are straight now** (Status, Steering card) sets the zero at once, with autosteer off: for a yard, or a tractor standing still.
+- **Invert WAS** on in the program, as in the AiO firmware: nothing is learned from the GPS. The screen then says to set the zero on the web page.
+- The wheelbase comes from AgOpenWeb's vehicle settings (PGN 247, sent when the program starts, when the vehicle changes and when the Teensy restarts). Until it arrives, and with AgOpenGPS, the firmware uses `WHEELBASE_M` (main .ino, 3.20 m). The Steering settings card shows which one is in use.
+- AgOpenWeb's **Smart WAS** learns a zero too: use one or the other, not both at once.
+
 ### Keya kickout
 
 A Keya needs no kickout sensor: it reports its own current and speed in every heartbeat. With **Current Turn** on in the program (AutoSteer settings, Turn Sensors) the firmware uses both.
@@ -856,6 +990,204 @@ At the top of `Autosteer.ino`:
 
 - `PWM_Frequency` 1 = **122 Hz** (0 = 490 Hz, 2 = 3921 Hz). On a proportional valve 122 Hz acts as dither; a DC motor runs smoother at 490 Hz.
 - `LOW_HIGH_DEGREES` **1.5**: within 1.5° of the requested angle the highest PWM drops towards the program's "low PWM". If the steering snakes, lower Kp or the maximum PWM, or go back to 3.0.
+
+### A tractor's own steering
+
+For a tractor **sold ready for autosteer**: it has its own steering controller, and the module steers it through the tractor's
+CAN bus (`zTractorCan.ino`, since 22 Dec 2026). No WAS, no valve, no Keya. Off by default: with no brand chosen nothing is
+sent on that bus. **It has not been tried on a tractor yet.**
+
+The messages are those of the AgOpenGPS CANBUS firmware (`AgOpenGPS-Official/Boards`, GPL v3), which has steered these tractors
+for years, for the brands the AiO v4.5 can steer with its one CAN port:
+
+| Brand | Engaged by |
+|---|---|
+| Claas | the tractor's button, or the program's screen |
+| Valtra / Massey Ferguson / McCormick | the tractor's button, or the screen |
+| Case IH / New Holland | the tractor's button, or the screen |
+| Fendt (SCR, S4, Gen6), Fendt One | the screen: its button is on another CAN bus (the K-Bus) |
+| JCB, Lindner | the tractor's button, or the screen |
+| Cat MT, late and early | the tractor's button, or the screen |
+
+**Before buying or wiring anything: the unlock and the plug.** Newer tractors let another make's guidance steer them only after
+their maker's unlock, and each model has its own plug. Ask the dealer about the tractor's exact model and year. What is published:
+
+| Tractor | Unlock | Steering CAN bus (V-Bus) |
+|---|---|---|
+| Fendt (SCR, S4, Gen6, One) | Fendt's part ACP0595080, steering by others (1) | not known here |
+| Claas Arion / Axion, MR models (Axion A44, A50, A51, A60, A61, A64; Arion A74 to A77, A94 to A97) | parameter 64007 of its steering controller (a Danfoss PVED-CL) changed from 27 to 30, saved, its power off and on; only tried on an Axion A60 (1) | not known here |
+| Claas, before those (Arion A34 to A37, Axion A23, A40, A41) | not known here | at the ATP module, and the steer rocker switch has to power the controller (1) |
+| Case IH | not known here | diagnostic plug behind the seat: pin H CAN H, pin J CAN L; or the guidance controller's 40-pin plug X-716: pin 3 CAN H, pin 13 CAN L (2) |
+| Massey Ferguson 6718S, Valtra S4 | none was needed on the forum's Massey 6718S (4) | the diagnostic plug labelled X184: pin C CAN H, pin D CAN L (4) |
+| JCB Fastrac 4220 | not known here | the Deutsch diagnostic plug labelled DS3 (4) |
+| New Holland, the newest generation | a code that seems to be for that tractor on that day only; no way round it known (3) | not known here |
+| Deutz-Fahr (not in this firmware's list of brands) | not known here | another plug in another place on nearly every model: three kinds on three tractors of 2022 to 2025 (3) |
+| The other brands | not known here | not known here |
+
+(1) the notes in the AgOpenGPS CANBUS firmware. For the Claas parameter they warn: it changes the tractor's own safety checks, the
+driver has to keep the steering switched off when it is not in use, and the variable-ratio steering most likely stops working.
+This firmware does not change it. (2) [MechanicTony/AOG_CAN_Teensy4.1](https://github.com/MechanicTony/AOG_CAN_Teensy4.1).
+(3) an installer's experience. A tractor that stays locked can still have a Keya motor or a valve of its own.
+(4) AgOpenGPS forum: [Massey 6718S](https://discourse.agopengps.com/t/steering-a-22-mf-6718s-over-canbus/11955), [Valtra S4](https://discourse.agopengps.com/t/canbus-for-beginners-super-simple/3814?page=59), [Fastrac](https://discourse.agopengps.com/t/canbus-for-beginners-super-simple/3814?page=41).
+None of it has been checked on a tractor with this board: measure the pins before connecting.
+
+**Finding the plug.** On most tractors the steering bus is on pins **C** (CAN H) and **D** (CAN L) of a round 9-pin diagnostic plug (3).
+Two things go wrong, also on tractors straight from the factory (3):
+
+- **the plugs are in each other's place**: often there are two or three that look the same (a JCB Fastrac and a Massey Ferguson had them
+  swapped), so where a plug sits does not prove which one it is
+- **pins C and D are swapped inside the plug** (a Valtra and two other tractors): the board then hears nothing at all, as if it were not
+  connected
+
+To check a plug: leave the brand on none, so that nothing is sent, connect the board with the ignition on, and open the
+[CAN tab](#can-tab): it names the steering controller when it hears one. Frames but no controller: try the next plug. Nothing at all:
+swap CAN H and CAN L, then try the next plug. Choose the brand only once the tab has heard the bus. Only on a bus of 250 kbit/s, the
+speed the board uses: on another speed it disturbs what is there (Fendt One's K-Bus has 500).
+
+**Setting it up**
+
+1. Wire the tractor's steering CAN bus (the *V-Bus* above and in the AgOpenGPS CANBUS documents) to the AiO: AmpSeal 16 CAN H, 17 CAN L, and ground.
+   The board needs its CAN chip (U17, with D5). Never a bus of another speed than 250 kbit/s. Take any other guidance system off that bus.
+2. Turn the ignition and the tractor's own autosteer switch on. The [CAN tab](#can-tab) names the brand it hears.
+3. **Settings, Steering, Tractor's own steering**: choose the brand, Save. It is taken at once, kept through restarts, refused while autosteer
+   is engaged. The CAN tab's card then says *ready*, and the angle there follows the wheels.
+4. In the program: Steer Switch on **Button**, Proportional Gain 15, Max Limit 254, Min To Move 5 (that firmware's own advice), and Zero WAS with the wheels straight. Set the
+   Counts per Degree until the angle on the screen is the wheels' own, as with a WAS.
+5. First standing with nobody near the wheels, then slowly in an open field, a hand near the wheel.
+
+- The program's motor settings (driver, direction, Danfoss) and Invert WAS are not used. The steering loop runs at 25 Hz, as in that firmware.
+- With a Keya on the bus the Keya steers, and nothing is sent to the tractor.
+- Nothing is sent before the module hears something on the bus, and again after 2 s without a frame: on swapped wires, or at another speed, it would only disturb the tractor's own controllers.
+- With the Steer Switch on None or Switch the tractor's button only turns autosteer off.
+- Left out: the hitch, the work switch by CAN, and everything on the K-Bus and the ISOBUS (other CAN ports).
+
+**Autosteer goes off**, and the program's screen and the CAN tab say why:
+
+| On the screen, after `Autosteer off:` | What to look at |
+|---|---|
+| `tractor's steering not heard on the CAN bus` | nothing from it for 1 s: the ignition, CAN H and L not swapped, the plug, the brand, the maker's unlock (table above) |
+| `another brand's steering is on the CAN bus` | the brand chosen; the CAN tab names the one heard |
+| `tractor's steering not ready: switched on?` | the tractor's own autosteer switch, its seat and road-mode locks, the maker's unlock |
+| `the tractor switched its steering off` | the same, while it steered: the driver turned the wheel, or a fault of the tractor |
+| `the tractor's steer button` | pressed |
+| `the tractor's wheels did not follow` | 5° or more from the command for 3 s: the tractor's steering valve, oil, its fuse |
+| `another guidance system steers on the bus` | another display or steer module still connected |
+| `a Keya answered: it steers, not the tractor` | set the brand to none, or take the Keya off the bus |
+
+### CAN tab
+
+The **CAN** tab shows what the module hears on its CAN bus (CAN3, AmpSeal 16 CAN H and 17 CAN L, 250 kbit/s,
+`zCanMonitor.ino`). The tab only listens. It shows once something is heard there, or chosen in Settings ([the tabs](#the-tabs)). An implement's GPS ([Implement mode](#implement-mode)) steers nothing, so its page does not have it.
+
+- **Tractor's own steering**: a tractor sold ready for autosteer has a steering controller on its CAN bus.
+  - Nothing heard at all since start-up: the card says so, and what to try: the ignition, CAN H and CAN L swapped (some tractors have them the wrong way round inside the plug), the next plug.
+  - No brand chosen: the card names the controller it hears and the brand to choose in Settings, by the identifiers in the AgOpenGPS CANBUS firmware (`AgOpenGPS-Official/Boards`, GPL v3) and in gunicsba's version of it (`gunicsba/AOG_CAN_Teensy4.1`: the Claas Xerion, the Massey Ferguson 5S). It also says when another guidance system on the tractor is talking to that controller.
+  - A brand chosen ([A tractor's own steering](#a-tractors-own-steering)): ready, steering or blocked and why, the angle measured and the one commanded, the tractor's steer button, the commands sent.
+- **CAN bus**: the frame rate (Hz), how many identifiers, the Keya, the [wheel IMU node](#wheel-imu).
+- **CAN monitor**: every identifier heard since start-up or **Clear** (up to 64): how many frames, their rate (Hz), the last bytes (those that changed in the last second are marked), when it was last heard. A 29-bit identifier is read as J1939 (its PGN, the address it went to and the one that sent it). **Pause**, a filter, and **Save the table (CSV)**.
+- **Tractor not on the list?**, folded at the end: a recording of the bus, only for a tractor that is not in the list of brands, or whose steer button does nothing here. Set the brand to none, open **Record its CAN bus**, write the tractor's make, model and year, press **Record** and do what each of its 6 steps says: wheels straight, full left, full right, straight again, the tractor's own autosteer button 3 times, and, when another guidance system is on the tractor, that one steering. A step ends by itself (10 to 30 s, 100 s in all) or with **Next step**; **Stop and save** ends it at any time. The browser saves one file, `can-recording-<date>-<time>.csv`:
+  - every frame with its time, in the format of [SavvyCAN](https://github.com/collin80/SavvyCAN), a free program to look into a CAN bus. At the file's end, its notes: the tractor, the firmware, each identifier with its name and number of frames, and the time each step began. SavvyCAN shows the notes and the steps from its version 243 on; an older one may refuse the file until the last lines, the ones starting with `#`, are deleted.
+  - nothing is sent for it, and another guidance system can stay connected and steer: its commands and the steering controller's answers are then in the file too. A controller may stay silent until a guidance system talks to it, so that is the best recording.
+  - the module keeps the last 4096 frames (4 s of a very busy bus) and the page asks for them at 5 Hz. Frames lost on the way, in the CAN chip or because the page could not keep up, are counted on the page and in the file. If there are any, use the network cable instead of the XIAO's WiFi.
+- The board needs its CAN chip (U17, with D5): the official READ ME lists them as parts to leave out without CAN.
+- On the bus the module is a node at 250 kbit/s, as always for the Keya (it acknowledges frames). Never connect it to a bus of another speed: a Fendt One's K-Bus runs at 500 kbit/s.
+
+### Wheel IMU
+
+A second wheel angle, from an IMU on the steered wheel's knuckle. By itself it is only **a test beside the WAS** (since 18 Dec
+2026): shown on the page and kept for 5 minutes, never used to steer. Chosen on the Settings tab (since 22 Dec 2026), autosteer
+**steers by it instead of the WAS**. It has not been tried on a tractor yet: compare it with the WAS first.
+
+**The node** (`Firmware/WheelImu_Node`, its README has the parts and the wiring): the wheel IMU board (`WheelImu_Board`)
+in a box on the knuckle, on the CAN bus with the Keya (CAN3, 250 kbit/s, AmpSeal 16 CAN H and 17 CAN L). It sends the yaw
+of the board's own IMU (an LSM6DSK320X), or of a TM171 or a BNO085 wired to it,
+at 100 Hz (id 0x300, the frame of NikName227's firmware) and its health at 1 Hz (id 0x301). Nothing to
+set: the firmware finds it by its first frame and says so in the Messages.
+
+**How the angle is found** (`zWheelImu.ino`): the wheel IMU turns with the tractor and with the wheels, the tractor's own
+IMU (TM171 or BNO085) only with the tractor. Their changes are added up: the difference is the wheel angle plus a constant
+(the zero) plus the two gyros' drift. It needs, after every start:
+
+1. **The tractor IMU's direction** against the heading, the one the IMU card already learns in the first turn (or set on
+   the Settings page). Without a tractor IMU it waits for one.
+2. **Which way the node turns** (it may be fitted upside down): learned in the first turn (60° of it).
+3. **The zero**, from the GPS: driving steadily forward above 2 km/h, the tractor's turn rate at its speed gives the
+   wheel angle (wheelbase × turn rate / speed, the wheelbase from AgOpenWeb's vehicle, PGN 247,
+   3.20 m until it arrives). Driving straight (under
+   3°) that is the zero: learned quickly in the first 20 s, then slowly. After 5 s and 5 m, and once the turn before showed
+   it fitted right (below), the angle is shown as ready.
+4. **Each side's scale**, from the same reference in gentle curves (4° to 15°, the wheels steady): the IMU is on one
+   wheel, which turns more inside a turn than the middle of the axle (Ackermann). Sharp U-turns do not teach it.
+5. **The drift per turn**: the two gyros never agree exactly, and a U-turn moves the zero. After each turn of 90° or
+   more, the zero's change on the next straight pass gives the drift per 360° turned, each way; it is then put in as
+   the tractor turns.
+
+Standing (GPS under 0.5 km/h) the changes are drift and are left out, unless the wheels are being turned. A frame lost
+for 0.2 s (cable, power), the node's IMU silent, or a jump of its yaw: the wheels may have turned meanwhile, so the
+zero is learned again before the angle counts. A U-turn's 25 Hz chassis lag is made up from the turn rate; set the
+tractor's TM171 to 100 Hz (IMU tab) for the best result.
+
+**On the page** (Status tab, card *Wheel IMU*, only when a node is heard): its angle, the WAS beside it and the
+difference, what it is learning (with the reason it waits), the GPS angle, the zero, each side's scale and the drift,
+the node's frame rate (Hz) and **its IMU**: the board's chip (LSM6DSK320X), a TM171 or a BNO085 (byte 7 of the node's frames),
+its rate, and a TM171's quality. **Save the last 5 minutes (CSV)** downloads 10 rows a
+second (`GET /api/wimu`, in pieces): time, WAS, IMU, GPS angle, the set angle, speed, zero and flags (1 the IMU angle
+counts, 2 learning the zero, 4 learning the scale, 8 autosteer on, 16 standing, 32 node lost, 64 GPS angle known, 128 it steers).
+Drive a few passes and U-turns, save it, and send it: that is the test.
+
+**Another IMU after a restart** (the node takes the board's chip when nothing sends on its J5 at power-up, and what is there when it
+does): it may be fitted another way up, and its scale and drift are its own, so the firmware says so in the Messages and
+learns all of it again, which way it turns too.
+
+An implement's GPS (implement mode) notes the node and does nothing with it.
+
+#### Steering by it
+
+**It needs** the node, the tractor's own IMU (TM171, BNO085 or LSM6DSK320X) and the GPS. A WAS is not needed; one still fitted
+is only shown for comparison.
+
+1. With the WAS still steering, drive a few passes and look at the Status tab, card *Wheel IMU*: the **Difference** should stay
+   under about 0.5° driving straight and 1° in turns.
+2. **Settings, Steering, Wheel angle from: Wheel IMU**, Save. It is taken at once, kept through restarts, refused while autosteer
+   is on, and Restore defaults goes back to the WAS.
+3. **After every start** drive a turn of about 90° and then 5 m straight, above 3 km/h. Until then autosteer is blocked, and the
+   card shows the four steps with the one it waits for. The program's screen says *Wheel IMU ready: autosteer can be engaged*.
+4. **With one antenna, start off forwards if you can.** The module takes the first movement for forward. If the tractor backs out
+   of the shed first, it takes a turn, about 50 m driven on above 5 km/h (the way to the field), then step 3; the Messages say
+   *Forward and reverse turned round*. With two antennas it knows from the start. Reversing teaches it nothing either way.
+
+Nothing of the program's WAS settings is used (counts per degree, Invert WAS, Ackermann, WAS offset): the angle comes in real
+degrees and the zero from the GPS. So **Zero WAS** and **Smart WAS** in the program do nothing here; pressing them only shows
+*WAS offset not used*. The motor's settings (driver, direction, gains, PWM) count as always.
+
+**Autosteer goes off** and stays blocked until the zero is learned again (5 m straight) when:
+
+- no frame comes from the node for 0.2 s, its IMU stops, or the tractor's IMU stops or freezes;
+- one of the two yaws jumps;
+- the angle stays more than 8° (in sharp turns 70 %) from the one the GPS heading gives, for 1.5 s above 3 km/h: an IMU loose on
+  its bracket;
+- the wheels do not follow at the Max Limit for 0.5 s (as with a WAS, here also with the WAS check off).
+
+With a steer switch left on it stays off until the switch has been off once.
+
+**Fitted or set wrong** it never becomes ready, and the card and the program's screen say what is wrong:
+
+| On the screen | What to look at |
+|---|---|
+| `wheel IMU not on the CAN bus (cable, power?)` | the node's 12 V, CAN H and L not swapped |
+| `no yaw from the tractor IMU (wire, power?)` | the tractor's IMU was there and stopped |
+| `the wheel IMU needs the tractor's own IMU: none found` | a tractor with two antennas and no IMU cannot use it |
+| `wheel IMU does not see the turns: fit it lying flat` | the box stands on its side; upside down is fine |
+| `wheel IMU does not turn with the wheels: on the knuckle?` | the box is on the axle or the frame, not on the part that turns with the wheel |
+| `the wheel IMU and the tractor's IMU are swapped` | the tractor's IMU is on the wheel and the node in the cab |
+| `tractor IMU against the GPS: wrong yaw direction set` | Settings, IMU, Yaw direction: put it on automatic |
+| `GPS says the tractor drives backwards: antennas swapped?` | the two antenna cables of the UM982 |
+| `wheel IMU: waits for the GPS (no position)` | the antenna, the sky; once ready it keeps its angle without a position |
+| `Wheel IMU and GPS do not agree: check the wheelbase` | the vehicle's wheelbase in AgOpenWeb (only said; it steers) |
+| `WAS and wheel IMU do not agree: is the WAS unplugged?` | the WAS steers and reads more than 12° from the wheel IMU (only said) |
+
+Other firmwares steer by a wheel IMU too (NikName227's and MarekJarczewwski's, with a drift typed in by hand). The official AiO 26
+firmware has only a design paper for it; what it has is a "virtual WAS" from the Keya's encoder and the GPS.
 
 ## Autosteer safety
 
@@ -924,7 +1256,14 @@ While a test is still needed, the STEER LED stays red, the Status line *WAS sens
 
 **Wheels that do not follow**: autosteer pushes at 90 % of the Max Limit or more for 0.5 s, and the angle moves less than 1° towards the set point, or moves away. (0.8 s from the start of a push: a valve or motor takes up to 0.3 s to react.) With *Soft start* on, a push counts from when the rising output gets to 90 % of the Max Limit, so after engaging the cut-off comes up to nine tenths of the soft start later: under that the wheels may only creep, and judged there a slow valve would be taken for a WAS that does not answer.
 
-- Autosteer off: `Autosteer off: wheels did not follow (PWM 99): WAS plug?`, with a `[status]` line that gives the PWM and the angles.
+- Autosteer off, with a `[status]` line that gives the PWM and the angles. The program's screen says how they did not follow:
+
+| What the angle did | Program's screen | Look at |
+|---|---|---|
+| went 3° or more the **other way** | `Autosteer off: wrong way: check Invert WAS, Motor direction` | the program's steer settings: one of the two is the wrong way round (with the [wheel IMU steering](#steering-by-it), only Motor direction) |
+| **did not move** (less than 0.5°) | `Autosteer off: wheels did not move: WAS plug, motor driver?` | the motor driver in the program's steer settings (Cytron, IBT2, Danfoss), its power, the WAS plug; with a Keya, its power and the WAS plug |
+| moved a little | `Autosteer off: wheels did not follow: WAS plug?` | the WAS plug or wire |
+
 - A hand that holds the steering wheel against autosteer, or wheels against a stop, turn it off the same way.
 - With a steer switch, autosteer stays off until the switch is turned off.
 - Not judged:
@@ -975,7 +1314,10 @@ The reason goes to Messages, to the web page and to the program's screen:
 | wheel angle / speed beyond the limits | `Autosteer off: wheel angle 63 deg, beyond +-50` / `speed 27 km/h, above 25` (the maximum set on the web page) |
 | WAS out of range (also each time the program's AutoSteer button goes on while it blocks) | `WAS fault (0.03 V): autosteer blocked` |
 | WAS angle jump (also each time the program's AutoSteer button goes on while it blocks) | `WAS jumped 29 deg: plug or wire? Autosteer blocked` |
-| wheels did not follow at the Max Limit for 0.5 s | `Autosteer off: wheels did not follow (PWM 99): WAS plug?` |
+| wheels did not follow at the Max Limit for 0.5 s | `Autosteer off: wheels did not follow: WAS plug?`, `wrong way: check Invert WAS, Motor direction` or `wheels did not move: WAS plug, motor driver?` |
+| pressure / current sensor above its limit for 3 s with autosteer off: it can never come on (each time the program's AutoSteer button goes on) | `current sensor at 100 % at rest: is one fitted?` |
+| the wheel IMU, when it [steers](#steering-by-it) (also each time the program's AutoSteer button goes on while it blocks) | `Autosteer off: wheel IMU not on the CAN bus (cable, power?)`, or its other reasons |
+| the [tractor's own steering](#a-tractors-own-steering) (also each time the program's AutoSteer button goes on while it blocks) | `Autosteer off: tractor's steering not heard on the CAN bus`, or its other reasons |
 | after a WAS jump, the angle did not follow the test push | `Autosteer off: WAS did not follow the test push: plug?` |
 | no steering data for 2.5 s | `Autosteer off: no steering data from the program for 2.5 s` |
 
@@ -1030,19 +1372,19 @@ NativeEthernet runs the network stack (FNET) from a 1 ms timer interrupt. That c
 
 Nothing in `loop()` waits. On the two-F9P + BNO085 board (measured):
 
-- about 38 000 passes a second at 600 MHz
+- about 38 000 passes at 600 MHz: 38 kHz
 - about 31 000 at the 450 MHz the firmware is built with since 4 Nov 2026
 - longest pass 3.5 ms, the same as at 600 MHz: it waits on the BNO085's I2C, not on the processor
 - 850 before 3 Nov 2026
 
-The Firmware tab shows the longest pass. The diagnostic report has the passes per second and the time each step takes (`diag.loop`): that is how a slow step is found.
+The Firmware tab shows the longest pass. The diagnostic report has the pass rate (Hz) and the time each step takes (`diag.loop`): that is how a slow step is found.
 
 **GNSS receiver**: each pass reads everything the receiver has sent (up to 512 bytes, about one GGA).
 
-- Until 3 Nov 2026 it read one byte per pass. With an RTK fix an F9P at 10 Hz sends about 1300 bytes a second, more than a slow loop took.
+- Until 3 Nov 2026 it read one byte per pass. With an RTK fix an F9P at 10 Hz sends about 1300 bytes/s, more than a slow loop took.
 - So the 2 KB serial buffer overflowed, GGA sentences were cut, the position came and went, and the dual heading was never used.
 
-**Receiver set-up check** (both F9Ps): once a second. Before 3 Nov 2026 it walked the whole settings file at every pass (1 ms each time, most of the loop on that board).
+**Receiver set-up check** (both F9Ps): at 1 Hz. Before 3 Nov 2026 it walked the whole settings file at every pass (1 ms each time, most of the loop on that board).
 
 **Steering**: on its own timer, 40 or 100 Hz (Settings), whatever else the loop does.
 
@@ -1057,10 +1399,10 @@ The Firmware tab shows the longest pass. The diagnostic report has the passes pe
 **Timers**: a timer that starts with the time (0 = not running) is started with `msStamp`: the time itself, never 0, never ahead of the loop's time.
 
 - Until 21 Nov 2026 about 40 of them (the receiver, the dual F9P, the IMU, the LEDs, the XIAO, a message held 3 s) started one millisecond ahead half the time.
-- In that millisecond a "once a second" job could run twice, a message be said twice, "heard lately" read no, or a time on the page read 49 days.
+- In that millisecond a 1 Hz job could run twice, a message be said twice, "heard lately" read no, or a time on the page read 49 days.
 - The steering's own timers had it fixed on 17 Nov 2026 (see WAS check).
 
-**BNO085 on I2C**: found at start-up (up to 1.5 s of waiting, before the loop starts). From then on it is started again only after 3 s of silence, with autosteer off (see IMU).
+**BNO085 on I2C**: found at start-up (up to 1.5 s of waiting, before the loop starts). From then on it is started again only after 3 s of silence, with autosteer off (see IMU). The LSM6DSK320X the same way (its start takes about 35 ms; each read about 0.4 ms).
 
 ## Inputs
 
@@ -1068,7 +1410,7 @@ The Firmware tab shows the longest pass. The diagnostic report has the passes pe
   - UM982: GGA + VTG + HPR.
   - F9P / X20P: GGA + VTG (the HPR is not waited for).
   - Dual F9P: GGA + VTG, and the second F9P's RELPOSNED.
-- **IMU**: Serial5 (TM171, BNO085 RVC) or I2C (BNO085).
+- **IMU**: Serial5 (TM171, BNO085 RVC) or I2C (BNO085, LSM6DSK320X).
 - **GPS2 port**: Serial2, 460800: the XIAO or the second F9P.
 - **Keya**: CAN3.
 - **Correction radio**: Serial3 RX, 115200 (XBee on the Micro, radio header on the Standard), passed to the receiver.
@@ -1109,7 +1451,7 @@ Four lines per epoch, one per datagram:
 
 ### Automatic
 
-AgOpenWeb and AgIO both send a hello (PGN 200) once a second. They differ in the last byte: AgIO `0x47`, AgOpenWeb the real checksum.
+AgOpenWeb and AgIO both send a hello (PGN 200) at 1 Hz. They differ in the last byte: AgIO `0x47`, AgOpenWeb the real checksum.
 
 - In automatic mode the module sends the standard set to AgOpenWeb, and classic to AgOpenGPS (and before the first hello).
 - The other program needs 3 hellos in a row to take over.
@@ -1124,7 +1466,7 @@ restart the module (the page asks first and shows **Restart now**). renatorgr/Ag
 
 As an implement's GPS the module:
 
-- sends its positions to **UDP 9990**, one sentence per fix, 10 a second: `$PANDA` with an F9P / X20P, `$PAOGI` with a
+- sends its positions to **UDP 9990**, one sentence per fix, 10 Hz: `$PANDA` with an F9P / X20P, `$PAOGI` with a
   UM982 or a dual F9P (heading and roll in it);
 - sends them to the computer the program runs on (the address its hello comes from, or with no hello its corrections,
   heard in the last 5 s), or to everyone on the subnet (x.x.x.255) while no program is heard. Only the hello of the
@@ -1140,7 +1482,7 @@ As an implement's GPS the module:
 - is at **x.x.x.130**, its page at `http://aio-implement.local/`. The page's title is **Teensy · Implement**, with an
   orange band along the top (*The page's title* in [Web page](#web-page)), and a note at the top of the Status tab says
   where the positions go;
-- shows on its page only what an implement's GPS uses. Not shown: the **Steering** card on Status, and on Settings the
+- shows on its page only what an implement's GPS uses. Not shown: the [CAN tab](#can-tab), the **Steering** card on Status, and on Settings the
   **Operating mode** and **Steering** cards and the WAS check (the *Autosteer safety* card is then called **Watchdog**,
   the one setting of it that still works). No warning about the WAS, the ADS1115 or the Simulator setting. What is not
   shown is not sent by a Save there, so it keeps the value it had, and back in the Tractor role it is all as before. Only
@@ -1225,7 +1567,7 @@ On the page, card **RTCM corrections**:
 
 - the tractor's module: **Shared on the network**: *yes*, the messages and B/s; *no: NTRIP arrives too (two bases)*;
   or *stopped* with the count; *not sent (network)* with its count, in orange only while one was not taken in the last 5 s;
-- the implement's module: the first row reads **Radio, via the tractor's module**, and **From** gives its address (with
+- the implement's module: the first row reads **Radio, via the tractor**, and **From** gives its module's address (with
   AgOpenWeb's NTRIP: *NTRIP (program)* and the program's address, *on the XIAO's WiFi* through the XIAO). Only a whole
   good RTCM message names the sender, the one whose datagram held its start, even when the message comes in two
   datagrams (junk sent to UDP 2233 does not), and only while its messages arrive.
@@ -1298,6 +1640,28 @@ On the USB serial monitor and the Messages tab:
 - `[web]`: what is done from the page (settings, commands, updates, restarts).
 - `[xiao]`: the XIAO's hello, silence, first PGN, bad frames, its text lines.
 
+### The Messages in AgOpenWeb's day log
+
+The module keeps its last 60 lines, and a restart clears them. So every line also goes to renatorgr/AgOpenWeb, which writes it in its own log: a whole day is kept there, and a bug report has it.
+
+- Nothing to set. It works with the module as *Tractor* and as *Implement*.
+- Each line is one UDP datagram to port **9991** of the computer AgOpenWeb runs on (the address its hello comes from). Nothing goes with no AgOpenWeb, nor to AgOpenGPS.
+- When AgOpenWeb comes (back), the lines still kept here go again from the oldest. AgOpenWeb leaves out the ones it has.
+- One line every 25 ms at most, so the loop never waits for them.
+- Not with the tablet on the XIAO's WiFi: the bridge passes the program's own data only.
+
+The datagram is text, its fields parted by tabs:
+
+| Field | Example |
+|---|---|
+| Mark and version | `AOWLOG`, `1` |
+| The module | `AiO tractor` or `AiO implement` |
+| The line's number since the start | `42` |
+| Time now and time of the line, ms since the start | `61050`, `61024` |
+| The line | `[status] GPS: RTK fixed` |
+
+The program only writes it down: no line changes anything there.
+
 ## LEDs
 
 The three two-colour LEDs on the board have two sets of meanings, chosen on the Settings tab ("Board LEDs"):
@@ -1316,14 +1680,14 @@ The choice is applied at once, without a restart.
 The AiO 26 firmware's LED guide, as far as red and green allow.
 
 - Both on = orange. The AiO 26 blue pulse is a short dark flick here.
-- Orange is hard to tell from red through the diffused light window of an enclosure panel. So the in-between (orange) state is shown as red and green in turn, changing twice a second (`LED_MID_MS` in `zLeds.ino`; 0 gives steady orange).
+- Orange is hard to tell from red through the diffused light window of an enclosure panel. So the in-between (orange) state is shown as red and green in turn, changing at 2 Hz (`LED_MID_MS` in `zLeds.ino`; 0 gives steady orange).
 - The IMU state has no LED: see the IMU card on the page and the message on the program's screen.
 
 | LED | Red | Orange (shown as red and green in turn) | Green | Flick |
 |---|---|---|---|---|
 | PWR/ETH | no Ethernet link | link, but no program talking (5 s without UDP) | AgOpenWeb or AgOpenGPS talking | |
-| GPS | GGA without a fix | fix, not RTK fixed (GPS, DGPS, RTK float) | RTK fixed | corrections arriving (NTRIP or radio): once a second |
-| STEER | fault: no ADS1115 (WAS), WAS voltage out of range or a jump of its angle (until the wheels have followed a test push), Keya heartbeat lost | ready, autosteer off | autosteer on | steer button or switch used |
+| GPS | GGA without a fix | fix, not RTK fixed (GPS, DGPS, RTK float) | RTK fixed | corrections arriving (NTRIP or radio): at 1 Hz |
+| STEER | fault: no ADS1115 (WAS), WAS voltage out of range or a jump of its angle (until the wheels have followed a test push), Keya heartbeat lost, the wheel IMU's node or its IMU silent when it steers, the tractor's own steering chosen and not heard | ready, autosteer off | autosteer on | steer button or switch used |
 
 - The GPS LED is off when no GGA has arrived for 10 s.
 - The Teensy's own LED (pin 13) blinks with every GGA.
@@ -1354,7 +1718,13 @@ No steady orange and no flicks. The GPS LED says where the heading comes from, n
 | `zRxPass.ino`, `zRfc2217.h` | the receiver bridge: u-center on a PC talks to the receiver over the network (firmware update) |
 | `zDualF9P.ino` | GPS2 port, second F9P |
 | `zImu.ino` / `.h`, `TM171.ino`, `BNO08x_AOG.*` | IMU detection and reading |
-| `KeyaCANBUS.ino` | Keya motor |
+| `zRollCheck.ino` | the [roll check](#roll-check): the IMU's roll against the antennas' |
+| `zStartDir.ino` | the [start direction test](#start-direction-test): forward or reverse at a start, from the IMU's accelerometer |
+| `KeyaCANBUS.ino` | Keya motor; hands the wheel IMU's frames on (CAN3) |
+| `zKeyaZero.ino` | a [Keya without a WAS](#keya-without-a-was): its wheel zero |
+| `zCanMonitor.ino` | the [CAN tab](#can-tab): what is heard on the CAN bus |
+| `zTractorCan.ino` / `.h` | [a tractor's own steering](#a-tractors-own-steering) through its CAN bus |
+| `zWheelImu.ino` / `.h` | [wheel IMU](#wheel-imu): the wheel angle from a node on the knuckle, a test or instead of the WAS |
 | `zSafety.ino` / `.h` | WAS check, autosteer off, program's screen messages, watchdog, crash, start reason, the chip's temperature |
 | `zNet.h`, `zEthernet.ino` | Ethernet, network stack run from the loop, mDNS (`aio.local`) |
 | `zRtcm.h` | RTCM counter |
@@ -1381,9 +1751,8 @@ No steady orange and no flicks. The GPS LED says where the heading comes from, n
   - pins 10 / 11 = GND
 - **AiO v4.5 Standard:** header P8 (pin 1 = RX2 ← D6, pin 2 = TX2 → D7), 3.3 V and GND from another header.
 - Web page: Settings → GPS2 port: automatic (the default): the XIAO is found by its hello.
-- The XIAO card on Status says "waiting for its hello…" for the first 10 s after a start (it says hello every 2 s), then "not detected" if none came, and:
-  - when the XIAO runs another program version than this firmware (update it on the XIAO's page, or over USB-C)
-  - when no hello ever came, that a new XIAO has to be programmed first (`v4.5_XIAO_ESP32C3_USB.bin` / `S3_USB.bin`, see `v4.5_XIAO_ESP32_bin/README.md`), with a link to the files
+- The XIAO card shows on Status with its first hello (one every 2 s), and says "no hello" when they stop. It also says when the XIAO runs another program version than this firmware (update it on the XIAO's page, or over USB-C).
+- No XIAO card, with a XIAO fitted: Settings → GPS2 port, **A XIAO is fitted and nothing is found?** (20 s after a start). A new XIAO has to be programmed first (`v4.5_XIAO_ESP32C3_USB.bin` / `S3_USB.bin`, see `v4.5_XIAO_ESP32_bin/README.md`): it links to the files, and says which wires to check.
 - Powered from the board's 3.3 V: **a USB cable to the XIAO must not carry 5 V** while it is on the board. Program it off the board, or over WiFi from its own page.
 - The box is aluminium: use an external antenna on the XIAO's U.FL connector.
 - Bench without the board: XIAO on USB-C, and D6 → Teensy pin 7, D7 → pin 8, GND → GND.
@@ -1396,13 +1765,13 @@ No steady orange and no flicks. The GPS LED says where the heading comes from, n
 What goes over the link:
 
 - **XIAO → Teensy**: `ESP32-hello` at least every 5 s (present for 10 s after each), AgOpenGPS frames sent on to UDP 9999, and text lines shown as `[xiao] > ...`.
-- **Teensy → XIAO**, while it is present: every UDP 8888 packet starting with `80 81`; PGN 141 (the module status, once a second) and PGN 142 (each log line).
+- **Teensy → XIAO**, while it is present: every UDP 8888 packet starting with `80 81`; PGN 141 (the module status, at 1 Hz) and PGN 142 (each log line).
 - **XIAO → Teensy**: PGN 143 (the XIAO's state, for its card); PGN 144 (a command: 1 = the module's subnet, which the Teensy saves and restarts with).
 - **Both ways**: PGN 145, the module's firmware from the XIAO page.
   - The XIAO sends begin (size, name, "other firmware"), the `.hex` text in numbered pieces of 252 bytes, end, cancel, or "go back to the previous firmware".
   - The Teensy answers each one (ok, or the reason it refused) before the XIAO sends the next piece. So nothing arrives while a flash sector is written with interrupts off.
 - **XIAO → Teensy**: PGN 146 (a datagram the program on the XIAO's WiFi sent to UDP 8888: its IP, then the datagram) and PGN 147 (the corrections it sent to UDP 2233).
-- **Teensy → XIAO**: PGN 148 (a datagram for that program's UDP 9999) and PGN 149 (the bridge's state, once a second and at each change). See [WiFi bridge](#wifi-bridge).
+- **Teensy → XIAO**: PGN 148 (a datagram for that program's UDP 9999) and PGN 149 (the bridge's state, at 1 Hz and at each change). See [WiFi bridge](#wifi-bridge).
 - PGN 141-149 never go on the network.
 
 Differences from v26, on the safe side:
@@ -1468,7 +1837,9 @@ This firmware is built on other people's work:
 | UM982 dual heading from HPR, the first `zHandlers.ino` | chriskinal, AOG_Teensy_UM982 (github.com/chriskinal/AOG_Teensy_UM982), Copyright 2024 chriskinal, GPL v3 |
 | TM171, Danfoss and IBT2 output, the version of the AgOpenGPS files used here | Balázs Gunics, fork of the AgOpenGPS boards (github.com/gunicsba/agopengps_boards, firmware V4.1) |
 | Reading the TM171 (origin) | Paulius a.k.a. babtai |
+| A tractor's own steering: each brand's messages, the set curve and its steps, a Fendt's angle map (`zTractorCan.ino`), and the identifiers by which the CAN tab names a tractor | the AgOpenGPS CANBUS firmware `AIO_v4_CANBUS_Firmware` (github.com/AgOpenGPS-Official/Boards, GPL v3) by Brian Tischler, MechanicTony (CommonRail), Ryan and others; the Claas Xerion, the Massey Ferguson 5S and the cab buses' buttons: Balázs Gunics (github.com/gunicsba/AOG_CAN_Teensy4.1 and CAN-Autosteer-Activation) |
 | BNO085 reading, RVC on Serial5 and I2C, with their roll / pitch / heading conventions | the AgOpenGPS AiO v4 Teensy firmware (`AIO_v4_Firmware_Keya_CANBUS_HPR_Dual_27.04.2025`, its `BNO_RVC.cpp` from the Adafruit BNO08x RVC library) |
+| LSM6DSK320X registers, set-up steps and half-precision quaternion (written anew in `zImu.ino`) | ST's `lsm6dsk320x-pid` driver (github.com/STMicroelectronics/lsm6dsk320x-pid, Copyright 2019 / 2025 STMicroelectronics, BSD 3-Clause) |
 | BNO080 / BNO085 I2C library (`BNO08x_AOG.*`) | Nathan Seidle, SparkFun Electronics (SparkFun_BNO080_Arduino_Library, MIT License), in the AgOpenGPS version |
 | u-blox messages and configuration keys, UBX-NAV-RELPOSNED | the u-blox ZED-F9P / ZED-X20P interface descriptions (key IDs checked against the list of SparkFun's u-blox GNSS library v3) |
 | UM982 commands (`VERSIONA`, `CONFIG`, `MASK`, `UNMASK`, `UNILOGLIST`, `MODE`, `UNLOG`, `SAVECONFIG`, the log commands) | the Unicore N4 high precision commands and logs reference |

@@ -46,6 +46,7 @@ union Onion
 Onion YawV;
 Onion RollV;
 Onion PitchV;
+uint32_t imuYawUs = 0;         // AiO_WEB: micros() when YawV was last set, by any IMU (the wheel IMU's sums, zWheelImu.ino)
 
 Onion TemperatureV;
 uint32_t tm171TempMs = 0;      // AiO_WEB 4 Nov 2026: when the last Status Output (function 22, with the temperature) came
@@ -59,6 +60,10 @@ static void tm171SettingGot(const uint8_t* p);
 static void tm171SettingHex(char* out);
 uint32_t tmSetAckMs = 0;                              // the TM171 acknowledged our settings write
 uint32_t TM171rpyCount = 0;                           // roll-pitch-yaw packets this second
+#define TM171_RAW_LEN 40                              // Raw_GYRO_ACC_MAG content: time stamp u32, gyro, accelerometer, magnetometer x y z (floats)
+uint32_t tmRawCount = 0;                              // raw data packets this second (the start direction test, zStartDir.ino)
+uint32_t tmRawRate  = 0;                              // raw data packets, Hz (the page)
+bool     tmRawOurs  = false;                          // the raw data output switched on by this firmware, this session (tm171RawLoop)
 
 //#define TM171DEBUG
 
@@ -160,6 +165,7 @@ bool TM171byte(uint8_t temp)
           YawV.fBytes[1] = ImuData[20];
           YawV.fBytes[2] = ImuData[21];
           YawV.fBytes[3] = ImuData[22];
+          imuYawUs = micros();
       
 #ifdef TM171DEBUG
           Serial.print("[tm171] yaw=");
@@ -171,6 +177,15 @@ bool TM171byte(uint8_t temp)
 #endif
         break;
         
+        case 41: // Raw_GYRO_ACC_MAG (AiO_WEB: sent only while the start direction test switched it on, below)
+          if (packetLength == 4 + TM171_RAW_LEN) { tmRawCount++; startDirTm171Raw(ImuData + 7); }
+          else if (!(tmSeenType[41 >> 3] & (1 << (41 & 7))))
+          {
+              tmSeenType[41 >> 3] |= (1 << (41 & 7));        // once: another layout than the dictionary's shows itself
+              tm171LogFrame("raw data frame of another length than expected, not used", ImuData, ImuData[2] + 5);
+          }
+        break;
+
         case 23: // Calibration status report (AiO_WEB: the gyro calibration from the web page, below)
           tm171CalibReport(ImuData[7], ImuData[8]);     // content: type, control value
         break;
@@ -216,7 +231,7 @@ bool TM171byte(uint8_t temp)
        else {
         // An occasional bad CRC is normal (a corrupted byte on the wire, or the
         // first packet after a long blocking step): the packet is dropped and the
-        // next one, 25 per second, replaces it. Counted instead of printed.
+        // next one, 25 Hz, replaces it. Counted instead of printed.
         TM171crcErrors++;
 #ifdef TM171DEBUG
         Serial.println("[tm171] bad CRC, packet dropped");
@@ -320,7 +335,7 @@ uint32_t tmSetWriteMs = 0;       // our write, to read the settings back after i
 uint32_t tmSetNoAnswer = 0;      // requests without an answer (the TX5 wire?)
 uint32_t tmBaudSwitchMs = 0;     // a write changed the TM171's baud rate: Serial5 follows after this time
 uint32_t tmBaudNew = 0;
-uint32_t TM171rpyRate = 0;       // roll-pitch-yaw packets per second
+uint32_t TM171rpyRate = 0;       // roll-pitch-yaw packets, Hz
 
 static uint32_t tmSetU32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 static uint16_t tmSetU16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -458,6 +473,8 @@ bool tm171SettingWrite(const TmSetForm& f, const char** why)
     setBit(11, true);                            // roll-pitch-yaw: the firmware reads it
     setBit(17, true);                            // acknowledge our write
     setBit(18, f.save);
+    if (f.save && tmRawOurs) setBit(6, false);   // the raw data output the start direction test switched on is never saved
+                                                 // (tm171RawLoop switches it on again for the session)
     setBit(19, true);                            // UART output: never off (the Teensy would lose the TM171)
     w = (w & ~(3UL << 24)) | ((uint32_t)f.boot << 24);
     tmSetPut32(s, w);
@@ -504,7 +521,7 @@ void tm171SettingLoop()
         warnMs = now;
         if (!warned) StatusLog.line("[status] TM171: not set up for AgOpenGPS (%s) - IMU tab, Fix TM171 setup", why);
         warned = true;
-        hwMessage("TM171 not set up for AgOpenGPS: module page, IMU tab, Fix TM171 setup", 10, true);
+        hwMessage("TM171 not set up: module page, IMU tab, Fix TM171 setup", 10, true);
     }
     else if (!why[0] && warned)
     {
@@ -518,10 +535,11 @@ void tm171SettingLoop()
         if (tmSetNoAnswer == 2 && !tmSetMs)
         {
             StatusLog.println("[status] TM171: no reply - its RX pin is not wired to Teensy TX5 (pin 20). Roll, pitch and yaw work; calibration and settings from the page do not");
-            hwMessage("TM171 RX not wired to Teensy TX5: calibration and setup from the page unavailable", 10, true);
+            hwMessage(PSTR("TM171 RX not wired to Teensy TX5: no set-up from the page"), 10, true);
         }
     }
-    if (now - rateMs >= 1000) { rateMs = now; TM171rpyRate = TM171rpyCount; TM171rpyCount = 0; }
+    if (now - rateMs >= 1000) { rateMs = now; TM171rpyRate = TM171rpyCount; TM171rpyCount = 0; tmRawRate = tmRawCount; tmRawCount = 0; }
+    tm171RawLoop();
 }
 
 // For the web page: the settings as read, decoded
@@ -591,6 +609,100 @@ const char* tmCalibName(uint8_t s)      // for the web page
         case TMC_ABORTED:   return "aborted";
         default:            return "";
     }
+}
+
+// ---------------------------------------------------------------- raw data output (switch bit 6, object 41, AiO_WEB)
+// The start direction test (zStartDir.ino) needs the gyro and the accelerometer. While it is on, the raw data output is
+// switched on for the session: the settings as read, with bit 6 on and "save to flash" off, so a power-off puts the TM171
+// back as it was; the firmware never saves it (tm171SettingWrite clears it in a write that saves). Switched off again when
+// the test is switched off. Nothing is written while autosteer is engaged (it waits). If the roll-pitch-yaw output, which
+// the steering reads, falls under 80 % of its rate for 5 s with it on, it is switched off for the session and the page
+// says why. A raw data output already on while the test wants it (the TM171 kept its power over a restart of the Teensy)
+// is taken as the test's: held to the rate check and switched off with the test. On as read and no raw frame coming
+// while the roll-pitch-yaw does: the TM171 lost its power and came back with its own settings; they are read again.
+static bool     tmRawRefused = false;
+static uint8_t  tmRawTries = 0;
+static uint32_t tmRawTryMs = 0, tmRawSlowMs = 0, tmRawQuietMs = 0;
+
+FLASHMEM static void tm171RawWrite(bool on)
+{
+    uint8_t s[TM171_SET_LEN];
+    memcpy(s, tmSet, TM171_SET_LEN);
+    uint32_t w = tmSetU32(s);
+    if (on) w |= (1UL << 6); else w &= ~(1UL << 6);
+    w |= (1UL << 17);                    // acknowledge
+    w &= ~(1UL << 18);                   // this session only
+    tmSetPut32(s, w);
+    tm171Send(21, s, TM171_SET_LEN);
+    tmSetAckMs = 0;
+    tmSetWriteMs = msStamp(millis());    // read back 500 ms later (tm171SettingLoop)
+    tmRawOurs = on;
+    StatusLog.line(on ? PSTR("[status] TM171: raw data output switched on for this session (start direction test; switches 0x%08lX, not saved)")
+                      : PSTR("[status] TM171: raw data output switched off (switches 0x%08lX, not saved)"), (unsigned long)w);
+}
+
+// From tm171SettingLoop(), with a TM171
+FLASHMEM void tm171RawLoop()
+{
+    const uint32_t now = millis();
+    if (!tmSetValid || tmSetReqMs || tmSetWriteMs || tmBaudSwitchMs || tmCalibBusy() || tm171NoWire()) return;
+    if (watchdogTimer < WATCHDOG_THRESHOLD) return;   // nothing written to the TM171 while autosteer is engaged: it waits
+    const bool on = TM171_SET_BIT(tmSetU32(tmSet), 6);
+    const bool test = startDirWantsTm171Raw();
+    if (!test) tmRawRefused = false;         // switched off and on again: tried again
+    const bool want = test && !tmRawRefused;
+    if (on && want) tmRawOurs = true;
+    if (on && want && tmRawRate == 0 && TM171rpyRate > 0)
+    {
+        if (!tmRawQuietMs) tmRawQuietMs = msStamp(now);
+        else if (tmElapsed(now, tmRawQuietMs, 3000)) { tmRawQuietMs = 0; tm171SettingRead(); return; }
+    }
+    else tmRawQuietMs = 0;
+    if (on == want || (!want && !tmRawOurs)) { tmRawTries = 0; }
+    else if (!tmRawTryMs || tmElapsed(now, tmRawTryMs, 5000))
+    {
+        if (tmRawTries < 3)
+        {
+            tmRawTries++;
+            tmRawTryMs = msStamp(now);
+            tm171RawWrite(want);
+            return;
+        }
+        if (tmRawTries == 3)
+        {
+            tmRawTries = 4;                  // given up until the test is switched off and on (the page says so)
+            StatusLog.line(want ? PSTR("[status] TM171: it did not take the raw data output (switch bit 6) after 3 writes: the start direction test has no data")
+                                : PSTR("[status] TM171: it did not switch the raw data output off after 3 writes: it goes off when the TM171 is powered off"));
+        }
+    }
+    // the roll-pitch-yaw output must keep its rate
+    const uint16_t odr = tmSetU16(tmSet + 18);
+    if (on && tmRawOurs && odr && TM171rpyRate * 10UL < (uint32_t)odr * 8UL)
+    {
+        if (!tmRawSlowMs) tmRawSlowMs = msStamp(now);
+        else if (tmElapsed(now, tmRawSlowMs, 5000))
+        {
+            tmRawRefused = true;
+            tmRawSlowMs = 0;
+            StatusLog.line(PSTR("[status] TM171: roll-pitch-yaw at %lu Hz with the raw data output on (set %u Hz): raw data switched off for this session"),
+                           (unsigned long)TM171rpyRate, (unsigned)odr);
+            tmRawTries = 0;
+            tmRawTryMs = 0;
+        }
+    }
+    else tmRawSlowMs = 0;
+}
+
+// For the web page, in the start direction test's object (zStartDir.ino)
+FLASHMEM void tm171RawJson(Json& j)
+{
+    j.bo(PSTR("raw"), tmSetValid && TM171_SET_BIT(tmSetU32(tmSet), 6));
+    j.bo(PSTR("rawOurs"), tmRawOurs);
+    j.bo(PSTR("rawRefused"), tmRawRefused);
+    j.bo(PSTR("rawNoTake"), tmRawTries > 3);
+    j.bo(PSTR("rawCant"), !tmSetValid || tm171NoWire());
+    j.u(PSTR("rawRate"), tmRawRate);
+    j.u(PSTR("rpyRate"), TM171rpyRate);
 }
 
 // Web page buttons. False with the reason when it cannot start.

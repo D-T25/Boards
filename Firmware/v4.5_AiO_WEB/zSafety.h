@@ -37,7 +37,10 @@ enum SteerOff : uint8_t
     SO_KEYA_LOST,   // AiO_WEB: no Keya heartbeat for 0.5 s (KeyaCANBUS.ino)
     SO_WAS_JUMP,    // AiO_WEB: the WAS angle jumped faster than wheels turn (plug out, broken wire)
     SO_STUCK,       // AiO_WEB: pushed at the Max Limit and the WAS angle did not follow (WAS unplugged, wheels held)
-    SO_WAS_TEST     // AiO_WEB: after a WAS jump, the angle did not follow the test push of the next engage (plug still out?)
+    SO_WAS_TEST,    // AiO_WEB: after a WAS jump, the angle did not follow the test push of the next engage (plug still out?)
+    SO_KEYA_ZERO,   // AiO_WEB: a Keya without a WAS, its wheel zero not known (zKeyaZero.ino)
+    SO_WHEEL_IMU,   // AiO_WEB: the wheel IMU is the WAS and its angle is not known (zWheelImu.ino; the value: WimuState)
+    SO_TRACTOR      // AiO_WEB: a tractor steered through its own CAN bus (zTractorCan.ino; the value: TractorWhy)
 };
 #define SO_FROM_MODULE(c) (((c) >= SO_SWITCH && (c) <= SO_SILENT) || (c) >= SO_KEYA)
 
@@ -47,11 +50,11 @@ extern volatile uint8_t loopStep;     // which part of loop() runs (for the watc
 void  wdtFeed();
 void  loopTick();                     // top of loop(): how long the loops take (the report, web page Firmware tab)
 extern uint32_t loopCount, loopMaxUs, loopMax5Us;
-#define LOOP_STEPS 16                 // buckets 0..15 for the parts of loop() (stepName; 20 firmware update, 21 receiver bridge: in 0)
+#define LOOP_STEPS 17                 // buckets 0..16 for the parts of loop() (stepName; 20 firmware update, 21 receiver bridge: in 0)
 void  loopAt(uint8_t step);           // loop(): the part that starts now (the time of each part, for the report)
 extern uint32_t loopHz, loopStepAvgUs[LOOP_STEPS], loopStepMaxUs[LOOP_STEPS];
-extern uint32_t steerLoopHz;          // steering loops per second (40 or 100, Autosteer.ino), last whole 5 s window
-// AiO_WEB 4 Nov 2026: the Teensy's own temperature (its tempmon sensor), read once a second in loopTick()
+extern uint32_t steerLoopHz;          // steering loop rate, Hz (40 or 100, Autosteer.ino), last whole 5 s window
+// AiO_WEB 4 Nov 2026: the Teensy's own temperature (its tempmon sensor), read at 1 Hz in loopTick()
 extern float cpuTemp, cpuTempMax;     // degrees C now, and the highest since start-up (Firmware tab, report)
 extern bool  cpuHot;                  // at or above CPU_HOT_C: a warning on the Status tab and on the program's screen
 void  wdtStart();
@@ -69,7 +72,7 @@ bool  wasCheck(int16_t raw);
 bool  wasBenchZero();
 bool  wasVoltsOk();
 bool  wasJumpCheck(int16_t raw);      // after wasCheck(): an angle change faster than wheels turn blocks autosteer
-void  wasChecksIdle();                // a Keya is the wheel angle: the WAS is not read, what the two checks found is let go
+void  wasChecksIdle();                // a Keya or the wheel IMU is the wheel angle: what the two checks of the WAS found is let go
 bool  steerStuckCheck(bool on, int16_t pwm, float angle, float setPoint);   // after the PID: the wheels must answer
 bool  steerStuckBlocked();            // a steer switch left on after steerStuckCheck() turned autosteer off
 int16_t wasTestPush(int16_t pwm, float angle, float setPoint);   // the PID: after a WAS jump, the first push is a short test
@@ -94,6 +97,9 @@ void  steerNote251();
 void  steerOnNote(bool on);
 float pressureFiltered(float sample);
 void  sensorViewNote(float v);
+void  kickRestNote(bool high);         // the pressure / current sensor is at its limit now: with autosteer off = never on
+extern bool kickAtRest;                // zSafety.ino: ...and has been for 3 s (the page's warning, zWeb.ino)
+const char* steerStuckText();          // why the wheels did not follow, short (the page, zWeb.ino)
 float sensorPeakNow();
 void  safetyNoteHello();
 void  hwMessage(const char* text, uint8_t seconds, bool warning);

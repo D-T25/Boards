@@ -21,6 +21,7 @@ static const KitInfo KITS[] = {
     { Kit::F9pIbt2,    "f9p-ibt2",      "F9P + BNO085 (RVC), motor through an IBT2, no switch",    Gnss::F9P,   Imu::BnoRvc, Act::IBT2,    0 },
     { Kit::Um982Keya,  "um982-keya",    "UM982 dual (no IMU), Keya motor on CAN, steer switch",    Gnss::UM982, Imu::None,   Act::Keya,    1 },
     { Kit::F9pDanfoss, "f9p-danfoss",   "F9P + TM171, Danfoss valve, no switch",                   Gnss::F9P,   Imu::TM171,  Act::Danfoss, 0 },
+    { Kit::Own,        "own-set-ups",   "set-ups of the scenario's own",                           Gnss::UM982, Imu::TM171,  Act::Cytron,  0 },
 };
 const KitInfo& info(Kit k) { for (auto& i : KITS) if (i.id == k) return i; return KITS[0]; }
 std::vector<Kit> allKits() { return { Kit::PumaCytron, Kit::F9pIbt2, Kit::Um982Keya, Kit::F9pDanfoss }; }
@@ -292,6 +293,100 @@ size_t Ads1115::read(uint8_t* d, size_t n)
     return n < 2 ? n : 2;
 }
 
+// ---------------------------------------------------------------- LSM6DSK320X
+void Lsm6dsk320x::powerUp()
+{
+    memset(main, 0, sizeof(main));
+    memset(emb, 0, sizeof(emb));
+    main[0x0F] = 0x75;                  // WHO_AM_I
+    main[0x12] = 0x44;                  // CTRL3: BDU, IF_INC
+    emb[0x5E]  = 0x43;                  // SFLP_ODR: 15 Hz, its other bits set as the chip comes up
+    pointer = 0;
+}
+
+bool Lsm6dsk320x::fusing() const
+{
+    return (main[0x10] & 0x0F) && (main[0x11] & 0x0F) && (emb[0x04] & 0x02);
+}
+
+// float -> half-precision float (round to nearest)
+static uint16_t toHalf(float f)
+{
+    const uint16_t sign = std::signbit(f) ? 0x8000 : 0;
+    const float a = fabsf(f);
+    if (a < 6.1035156e-05f) return (uint16_t)(sign | lroundf(a * 16777216.0f));   // tiny: steps of 2^-24
+    int e;
+    const float m = frexpf(a, &e);      // a = m x 2^e, m from 0.5 to 1
+    int E = e - 1 + 15, frac = (int)lroundf((2.0f * m - 1.0f) * 1024.0f);
+    if (frac == 1024) { frac = 0; E++; }
+    if (E >= 31) return (uint16_t)(sign | 0x7C00);
+    return (uint16_t)(sign | E << 10 | frac);
+}
+
+void Lsm6dsk320x::setAttitude(float rollDeg, float pitchDeg, float headingDeg)
+{
+    if (!fusing()) return;
+    const float d = (float)M_PI / 360.0f;   // half angles in radians
+    const float cr = cosf(rollDeg * d), sr = sinf(rollDeg * d), cp = cosf(pitchDeg * d), sp = sinf(pitchDeg * d);
+    const float cy = cosf(-headingDeg * d), sy = sinf(-headingDeg * d);    // its yaw turns anticlockwise
+    const float q[4] = { cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy };
+    for (int k = 0; k < 4; k++)
+    {
+        const uint16_t h = toHalf(q[k]);
+        emb[0x2A + 2 * k] = (uint8_t)h;
+        emb[0x2B + 2 * k] = (uint8_t)(h >> 8);
+    }
+}
+
+void Lsm6dsk320x::setOutputs(const float* raw)
+{
+    if (!(main[0x10] & 0x0F) || !(main[0x11] & 0x0F)) return;   // the accelerometer and the gyro off: nothing new
+    for (int k = 0; k < 6; k++)
+    {
+        const float r = raw[k] > 32767 ? 32767 : raw[k] < -32768 ? -32768 : raw[k];
+        const int16_t v = (int16_t)lroundf(r);
+        main[0x22 + 2 * k] = (uint8_t)v;
+        main[0x23 + 2 * k] = (uint8_t)((uint16_t)v >> 8);
+    }
+}
+
+void Lsm6dsk320x::put(uint8_t r, uint8_t v)
+{
+    r &= 0x7F;
+    if (r == 0x01)                                  // FUNC_CFG_ACCESS: in every bank
+    {
+        if (v & 0x04) { powerUp(); resets++; return; }
+        main[0x01] = v;
+        return;
+    }
+    if (!emBank()) { if (r != 0x0F) main[r] = v; return; }
+    if (r == 0x5E && (v & 0xC7) != 0x43) reservedBitsKept = false;
+    if (r == 0x66 && (v & 0x02))                    // EMB_FUNC_INIT_A: the fusion starts afresh (the bit clears itself)
+    {
+        memset(emb + 0x2A, 0, 8);
+        v &= (uint8_t)~0x02;
+    }
+    emb[r] = v;
+}
+
+void Lsm6dsk320x::write(const uint8_t* d, size_t n)
+{
+    if (n < 1) return;
+    pointer = d[0];
+    for (size_t k = 1; k < n; k++) { put(pointer, d[k]); if (main[0x12] & 0x04) pointer++; }
+}
+
+size_t Lsm6dsk320x::read(uint8_t* d, size_t n)
+{
+    for (size_t k = 0; k < n; k++)
+    {
+        const uint8_t r = pointer & 0x7F;
+        d[k] = r == 0x01 ? main[0x01] : emBank() ? emb[r] : main[r];
+        if (main[0x12] & 0x04) pointer++;
+    }
+    return n;
+}
+
 float Was::volts(float wheelDeg, uint32_t& seed) const
 {
     if (shortToGround) return 0.0f;
@@ -326,6 +421,11 @@ void Program::send251()
     send(pgn(251, { s0, sc.pulseCountMax, sc.minKmhX10, s1, 0, (uint8_t)sc.sideBalance, (uint8_t)sc.sideMinExtra, 0 }));
 }
 
+void Program::send247(uint16_t wheelbaseCm)
+{
+    send(pgn(247, { 0, 0, (uint8_t)wheelbaseCm, (uint8_t)(wheelbaseCm >> 8) }));
+}
+
 void Program::sendSubnet(uint8_t a, uint8_t b, uint8_t c)
 {
     send(pgn(201, { 201, 201, a, b, c }), 8888, IPAddress(255, 255, 255, 255));
@@ -338,7 +438,7 @@ void Program::scan()
 
 std::vector<uint8_t> Program::packet254(float kmh) const
 {
-    const uint16_t sp = (uint16_t)lroundf(kmh * 10.0f);
+    const uint16_t sp = (uint16_t)lroundf(fabsf(kmh) * 10.0f);
     const int16_t sa = (int16_t)lroundf(setDeg * 100.0f);
     return pgn(254, { (uint8_t)sp, (uint8_t)(sp >> 8), (uint8_t)(engage ? 1 : 0), (uint8_t)sa, (uint8_t)((uint16_t)sa >> 8),
                       (uint8_t)(engage ? 127 : 255), 0, 0 });
@@ -360,7 +460,7 @@ bool Program::screenHas(const std::string& text, size_t from) const
 // ---------------------------------------------------------------- the world
 static World* theWorld = nullptr;
 
-World::World(Kit kit) : ki(info(kit))
+World::World(const KitInfo& own) : ki(own)
 {
     theWorld = this;
     rx.kind = ki.gnss;
@@ -404,6 +504,14 @@ void World::setUpProgram()
     aow.sc.steerSwitch = ki.steerMode == 1;
     aow.sc.steerButton = ki.steerMode == 2;
     if (ki.act == Act::Danfoss) aow.ss.highPwm = 250;
+    if (ki.act == Act::Can)             // the AgOpenGPS CANBUS firmware's advice: P 15, Max 254, Min To Move 5 (its "Low")
+    {
+        aow.ss.kp = 15;
+        aow.ss.highPwm = 254;
+        aow.ss.minPwm = 5;
+        aow.ss.counts = 100;
+        aow.ss.wasOffset = 0;
+    }
 }
 
 bool World::relayOn() const
@@ -424,6 +532,7 @@ static int duty(const fake::Device& d, int pin)
 
 bool World::outputActive() const
 {
+    if (ki.act == Act::Can) return ct.steering;
     if (!aio.on()) return keya.fitted && keya.enabled && keya.speedCmd != 0;
     const auto& d = aio.dev;
     switch (ki.act)
@@ -432,6 +541,7 @@ bool World::outputActive() const
     case Act::Danfoss: return relayOn();
     case Act::IBT2:    return d.mode[PIN_DIR] == OUTPUT && d.level[PIN_DIR] && (duty(d, PIN_PWM1) > 0 || duty(d, PIN_PWM2) > 0);
     case Act::Keya:    return keya.enabled && keya.speedCmd != 0;
+    case Act::Can:     return ct.steering;
     }
     return false;
 }
@@ -444,6 +554,7 @@ bool World::engaged() const
 {
     if (outputActive()) return true;
     const auto& d = aio.dev;
+    if (ki.act == Act::Can) return ct.steering;
     if (ki.act == Act::Keya) return aio.on() && keya.enabled;
     return ki.act == Act::IBT2 && aio.on() && d.pwm[PIN_PWM2] >= 0 && d.mode[PIN_DIR] == OUTPUT && d.level[PIN_DIR];
 }
@@ -485,6 +596,13 @@ void World::tickSteering(uint64_t)
     case Act::Keya:
         if (keya.fitted && keya.powered && keya.enabled) dps = -t.maxRateDps * 1.2f * keya.speedCmd / 1000.0f;
         break;
+    case Act::Can:
+        if (ct.steering && !ct.stuck)
+        {
+            const float to = ct.cmdDeg - t.wheelDeg;
+            dps = fabsf(to) < ct.dps * 0.001f ? to * 1000.0f : to > 0 ? ct.dps : -ct.dps;
+        }
+        break;
     }
     if (t.wiredBackwards) dps = -dps;
     if (dps > 0) dps *= t.rightRateScale;
@@ -496,7 +614,7 @@ void World::tickSteering(uint64_t)
     // the tractor drives
     const float v = t.kmh / 3.6f;
     const float h = t.headingDeg * (float)M_PI / 180.0f;
-    t.headingDeg += (float)(v / t.wheelbase * tanf(t.wheelDeg * (float)M_PI / 180.0f) * 0.001 * 180.0 / M_PI);
+    t.headingDeg += (float)(t.turnScale * v / t.wheelbase * tanf(t.wheelDeg * (float)M_PI / 180.0f) * 0.001 * 180.0 / M_PI);
     if (t.headingDeg >= 360) t.headingDeg -= 360;
     if (t.headingDeg < 0) t.headingDeg += 360;
     t.x += v * sinf(h) * 0.001f;
@@ -551,12 +669,16 @@ void World::tickGnss(uint64_t ms)
             snprintf(b, sizeof(b), "%sGGA,%s,%s,N,%s,W,%c,%02d,0.6,120.000,M,50.000,M,%s,0000", talker, t, latLon(lat, true).c_str(),
                      latLon(lon, false).c_str(), r.fix, r.fix == '0' ? 0 : r.sats, r.fix >= '2' ? "1.0" : "");
             s += nmeaSum(b);
-            const double kn = tractor.kmh / 1.852;
-            snprintf(b, sizeof(b), "%sVTG,%.2f,T,,M,%.3f,N,%.3f,K,%c", talker, tractor.headingDeg, kn, tractor.kmh, r.fix == '0' ? 'N' : 'D');
+            const double kmh = fabs(tractor.kmh), kn = kmh / 1.852;   // (reversing: the course is where it goes, behind it)
+            const double course = tractor.kmh < 0 ? fmod(tractor.headingDeg + 180.0, 360.0) : tractor.headingDeg;
+            if (r.fix == '0') snprintf(b, sizeof(b), "%sVTG,,T,,M,,N,,K,N", talker);      // (no fix: no course, no speed)
+            else snprintf(b, sizeof(b), "%sVTG,%.2f,T,,M,%.3f,N,%.3f,K,D", talker, course, kn, kmh);
             s += nmeaSum(b);
             if (r.kind == Gnss::UM982 && r.hpr)
             {
-                snprintf(b, sizeof(b), "GNHPR,%s,%.2f,%.2f,%.2f,%d,%d,1.0,0000", t, tractor.headingDeg, tractor.rollDeg, 0.0, r.fix == '4' ? 4 : 5, r.sats);
+                snprintf(b, sizeof(b), "GNHPR,%s,%.2f,%.2f,%.2f,%d,%d,1.0,0000", t,
+                         r.antennasSwapped ? fmodf(tractor.headingDeg + 180.0f, 360.0f) : tractor.headingDeg,
+                         r.antennasLengthwise ? 0.3f : tractor.rollDeg, 0.0, r.fix == '4' ? 4 : 5, r.sats);
                 s += nmeaSum(b);
             }
         }
@@ -609,15 +731,96 @@ static void putF(std::vector<uint8_t>& v, float f)
     v.insert(v.end(), b, b + 4);
 }
 
+// The accelerometer (the specific force: +1 g up standing still on the level) and the gyro, in the IMU's own axes:
+// X forward, Y left, Z up (Chris's TM171 measurements, AgOpenWeb HAT repo). The tractor's speed changes as the
+// scenario sets it, so the acceleration is the speed's change, smoothed as the IMU's own filter would (15 ms); the
+// nose comes up as the rear squats (Tractor::squatDegPerMps2, eased over 0.25 s) and lies on the slope (pitchDeg).
+void World::imuPhysics(uint64_t ms)
+{
+    ImuDev& m = imu;
+    if (m.lastPhysMs == 0) { m.lastPhysMs = ms; m.vPrev = tractor.kmh / 3.6f; m.headingPrevDeg = tractor.headingDeg; m.pitchSmoothDeg = m.pitchPrevDeg = tractor.pitchDeg; return; }
+    if (ms - m.lastPhysMs < 4) return;
+    const float dt = (ms - m.lastPhysMs) / 1000.0f;
+    m.lastPhysMs = ms;
+    const float g = 9.80665f, d2r = (float)M_PI / 180.0f;
+    const float v = tractor.kmh / 3.6f;
+    m.aFwdF += ((v - m.vPrev) / dt - m.aFwdF) * std::min(1.0f, dt / 0.05f);
+    const float aFwd = m.aFwdF;
+    m.vPrev = v;
+    float dh = tractor.headingDeg - m.headingPrevDeg;
+    if (dh > 180) dh -= 360;
+    if (dh < -180) dh += 360;
+    m.headingPrevDeg = tractor.headingDeg;
+    const float yawRate = -dh * d2r / dt;                       // about up: + = turning left (anticlockwise)
+    const float pitchTarget = tractor.pitchDeg + tractor.squatDegPerMps2 * aFwd;
+    m.pitchSmoothDeg += (pitchTarget - m.pitchSmoothDeg) * std::min(1.0f, dt / 0.25f);
+    const float pitchRate = (m.pitchSmoothDeg - m.pitchPrevDeg) * d2r / dt;   // nose up +
+    m.pitchPrevDeg = m.pitchSmoothDeg;
+    const float th = m.pitchSmoothDeg * d2r, ph = (tractor.rollDeg + m.rollOffsetDeg) * d2r;
+    float f[3] = { (aFwd * cosf(th) + g * sinf(th)) / g,
+                   (v * yawRate * cosf(ph) + g * cosf(th) * sinf(ph)) / g,
+                   (g * cosf(th) * cosf(ph) - aFwd * sinf(th)) / g };
+    float w[3] = { 0, -pitchRate, yawRate };                    // about left: + = nose down
+    if (m.turnedRound) { f[0] = -f[0]; f[1] = -f[1]; w[0] = -w[0]; w[1] = -w[1]; }
+    const float k = std::min(1.0f, dt / 0.015f);
+    for (int i = 0; i < 3; i++) { m.accF[i] += (m.accSign * f[i] - m.accF[i]) * k; m.gyroR[i] = w[i]; m.gyroSum[i] += w[i] * dt; }
+    m.gyroSumS += dt;
+}
+
+// The TM171's side of its settings (EasyProtocol, TM171.ino): a request for object 21 is answered with it; a write of
+// object 21 is taken (bits 17 and 18 are commands: acknowledge it, keep it in the flash too); every frame checked
+void World::tm171Hears(const uint8_t* d, size_t n)
+{
+    ImuDev& m = imu;
+    m.heard.insert(m.heard.end(), d, d + n);
+    for (;;)
+    {
+        size_t i = 0;
+        while (i + 1 < m.heard.size() && !(m.heard[i] == 0xAA && m.heard[i + 1] == 0x55)) i++;
+        if (i) m.heard.erase(m.heard.begin(), m.heard.begin() + i);
+        if (m.heard.size() < 3) return;
+        const size_t len = m.heard[2], whole = 5 + len;
+        if (len < 4) { m.heard.erase(m.heard.begin()); continue; }
+        if (m.heard.size() < whole) return;
+        const uint16_t crc = modbusCrc(m.heard.data() + 2, 1 + len);
+        if ((uint8_t)crc != m.heard[3 + len] || (uint8_t)(crc >> 8) != m.heard[4 + len]) { m.heard.erase(m.heard.begin()); continue; }
+        const uint8_t cmd = m.heard[3] & 0x7F;
+        const uint8_t* c = m.heard.data() + 7;
+        const size_t cn = len - 4;
+        if (cmd == 12 && cn >= 1 && c[0] == 21)
+        {
+            m.requests++;
+            tmFrame(m.wire, 21, std::vector<uint8_t>(m.setRam, m.setRam + 20));
+        }
+        else if (cmd == 21 && cn == 20)
+        {
+            m.writes++;
+            const uint32_t sw = c[0] | c[1] << 8 | c[2] << 16 | (uint32_t)c[3] << 24;
+            memcpy(m.setRam, c, 20);
+            m.setRam[2] &= (uint8_t)~0x06;                     // bits 17 and 18: commands, not kept
+            if (sw & (1u << 18)) { memcpy(m.setFlash, m.setRam, 20); m.writesSaved++; }
+            if (sw & (1u << 17)) tmFrame(m.wire, 13, { 21, 0x01 });
+        }
+        m.heard.erase(m.heard.begin(), m.heard.begin() + whole);
+    }
+}
+
 void World::tickImu(uint64_t ms)
 {
     ImuDev& m = imu;
+    // the TM171 takes its settings from its flash as it gets its power (the AiO board's)
+    const bool tmPower = m.kind == Imu::TM171 && m.on && aio.on();
+    if (tmPower && !m.tmPowered) { memcpy(m.setRam, m.setFlash, 20); m.heard.clear(); }
+    m.tmPowered = tmPower;
+    imuPhysics(ms);
+    const bool tmRaw = (m.setRam[0] >> 6) & 1;
     if (m.on && m.kind != Imu::None)
     {
-        float roll = tractor.rollDeg + 0.05f * frand(seed_), yaw = tractor.headingDeg + 0.05f * frand(seed_);
+        float roll = tractor.rollDeg + m.rollOffsetDeg + 0.05f * frand(seed_), yaw = tractor.headingDeg + 0.05f * frand(seed_);
+        if (m.onWheel) yaw = fmodf(yaw + tractor.wheelDeg + 360.0f, 360.0f);
         if (m.frozen) { roll = m.frozenRoll; yaw = m.frozenYaw; }
         else { m.frozenRoll = roll; m.frozenYaw = yaw; }
-        if (m.kind == Imu::TM171 && ms - m.lastMs >= 40)
+        if (m.kind == Imu::TM171 && ms - m.lastMs >= 40 && !(tmRaw && m.rawHalvesRpy && (m.skipRpy++ & 1)))
         {
             m.lastMs = ms;
             std::vector<uint8_t> c;
@@ -627,6 +830,23 @@ void World::tickImu(uint64_t ms)
             putF(c, yaw > 180 ? yaw - 360 : yaw);
             tmFrame(m.wire, 35, c);
         }
+        else if (m.kind == Imu::TM171 && ms - m.lastMs >= 40) m.lastMs = ms;     // the one left out (rawHalvesRpy)
+        // its raw data output (switch bit 6): object 41, time stamp (us), gyro (rad/s), accelerometer (g), magnetometer
+        if (m.kind == Imu::TM171 && tmRaw && ms - m.lastRawMs >= 40)
+        {
+            m.lastRawMs = ms;
+            m.rawFrames++;
+            std::vector<uint8_t> c;
+            const uint32_t ts = (uint32_t)(ms * 1000);
+            c.push_back((uint8_t)ts); c.push_back((uint8_t)(ts >> 8)); c.push_back((uint8_t)(ts >> 16)); c.push_back((uint8_t)(ts >> 24));
+            for (int i = 0; i < 3; i++) putF(c, (m.gyroSumS > 0 ? m.gyroSum[i] / m.gyroSumS : m.gyroR[i]) + 0.0005f * frand(seed_));
+            for (int i = 0; i < 3; i++) m.gyroSum[i] = 0;
+            m.gyroSumS = 0;
+            for (int i = 0; i < 3; i++) putF(c, m.accF[i] + m.vibrationG * frand(seed_));
+            putF(c, 0.21f); putF(c, -0.03f); putF(c, -0.38f);
+            tmFrame(m.wire, 41, c);
+        }
+        if (m.kind != Imu::TM171 || !tmRaw) { for (int i = 0; i < 3; i++) m.gyroSum[i] = 0; m.gyroSumS = 0; }
         if (m.kind == Imu::TM171 && ms - m.lastStatusMs >= 1000)
         {
             m.lastStatusMs = ms;
@@ -647,8 +867,24 @@ void World::tickImu(uint64_t ms)
             f.push_back(sum);
             for (uint8_t b : f) m.wire.push_back(b);
         }
+        if (m.kind == Imu::Lsm && ms - m.lastMs >= 8)          // its fusion: 120 Hz
+        {
+            m.lastMs = ms;
+            lsm.setAttitude(roll, 0.3f, yaw);
+        }
+        if (m.kind == Imu::Lsm && ms % 4 == 0)                  // its output registers (240 Hz): 500 dps, 8 g
+        {
+            float raw[6];
+            for (int i = 0; i < 3; i++) { raw[i] = (m.gyroR[i] + 0.0005f * frand(seed_)) * 57.29578f / 0.0175f; raw[3 + i] = (m.accF[i] + m.vibrationG * frand(seed_)) / 0.000244f; }
+            lsm.setOutputs(raw);
+        }
         if (m.wire.size() > 8000) m.wire.erase(m.wire.begin(), m.wire.begin() + 4000);
     }
+    // the LSM6DSK320X on I2C: on the bus while it has power (the module's 3.3 V) and its wires reach the Teensy
+    const bool lsmOn = m.kind == Imu::Lsm && m.on && aio.on();
+    if (lsmOn && !lsm.powered) lsm.powerUp();
+    lsm.powered = lsmOn;
+    aio.dev.i2c[0][0x6A] = lsmOn ? &lsm : nullptr;
     m.credit += m.baud / 10000.0;
     auto& port = aio.dev.serial[5];
     while (m.credit >= 1 && !m.wire.empty())
@@ -678,7 +914,8 @@ void World::tickKeya(uint64_t ms)
         else if (f.buf[0] == 0x23 && f.buf[1] == 0x00 && f.buf[2] == 0x20) { k.speedCmd = (int16_t)(f.buf[4] << 8 | f.buf[5]); k.lastCmdMs = ms; k.speedCmds++; }
     }
     d.canTx.clear();
-    if (!k.powered) { k.enabled = false; k.speedCmd = 0; return; }
+    if (!k.powered) { k.enabled = false; k.speedCmd = 0; k.wasOff = true; return; }
+    if (k.wasOff) { k.wasOff = false; k.motorDeg = 0; }   // power back: its position counts from where the motor is now
     if (k.enabled && ms - k.lastCmdMs > k.cmdTimeoutMs) { k.enabled = false; k.speedCmd = 0; }   // its own safety stop
     const float rpmLike = k.enabled ? k.speedCmd / 10.0f : 0;
     k.motorDeg += tractor.moduleDps * 0.001f * 15.0f + tractor.handDps * 0.001f * 15.0f;   // the steering wheel turns ~15x the wheels
@@ -697,6 +934,176 @@ void World::tickKeya(uint64_t ms)
         f.buf[4] = (uint8_t)(cur >> 8); f.buf[5] = (uint8_t)cur;
         f.buf[6] = (uint8_t)(k.faults >> 8); f.buf[7] = (uint8_t)((k.faults & 0xFE) | (k.enabled ? 0 : 1));
         if (d.canRx.size() < 256) d.canRx.push_back(f);
+    }
+}
+
+// ---------------------------------------------------------------- a steer-ready tractor's steering controller
+// A Fendt's curve is not straight-line with the wheel angle (the table of the AgOpenGPS CANBUS firmware, a Fendt 720 SCR): degrees of the
+// wheels for each 5 degrees of the curve, and the way back
+static const float FENDT_DEG[] = { 0, 5.5f, 11.0f, 17.1f, 23.4f, 30.1f, 36.1f, 42.3f, 48.0f, 54.0f, 60.0f };
+static float fendtWheel(float curveDeg)
+{
+    const float a = fminf(fabsf(curveDeg), 49.99f);
+    const int i = (int)(a / 5);
+    return copysignf(FENDT_DEG[i] + (FENDT_DEG[i + 1] - FENDT_DEG[i]) * (a / 5 - i), curveDeg);
+}
+static float fendtCurve(float wheelDeg)
+{
+    const float a = fminf(fabsf(wheelDeg), 59.99f);
+    int i = 0;
+    while (FENDT_DEG[i + 1] <= a) i++;
+    return copysignf(5 * (i + (a - FENDT_DEG[i]) / (FENDT_DEG[i + 1] - FENDT_DEG[i])), wheelDeg);
+}
+
+// Before tickKeya(), which takes the frames the module sent off the wire
+void World::tickCanTractor(uint64_t ms)
+{
+    CanTractor& c = ct;
+    auto& d = aio.dev;
+    canSent += (uint32_t)d.canTx.size();
+    if (c.brand == CanTractor::None) return;
+    struct B { uint32_t status, command; uint8_t address; };
+    static const B T[] = { { 0, 0, 0 }, { 0x0CAC1E13, 0x0CAD131E, 0x1E }, { 0x0CAC1C13, 0x0CAD131C, 0x1C }, { 0x0CACAA08, 0x0CAD08AA, 0xAA },
+                           { 0x0CEF2CF0, 0x0CEFF02C, 0x2C }, { 0x0CACAB13, 0x0CAD13AB, 0xAB }, { 0x0CACF013, 0x0CAD13F0, 0xF0 },
+                           { 0x18EF1CF0, 0x1CEFF01C, 0x1C }, { 0x0CEFFF76, 0x0CEF762C, 0x2C } };
+    const B& b = T[c.brand];
+    const bool cat = c.brand == CanTractor::CatLate || c.brand == CanTractor::CatEarly, fendt = c.brand == CanTractor::Fendt;
+    const float per = fendt ? c.perDeg * 10 : c.perDeg;
+    const bool wire = c.powered && c.canWired && d.canBegun && d.canBaud == 250000;
+    bool stopped = false;
+    if (wire) for (const auto& f : d.canTx)
+    {
+        if (f.ext && (f.id & 0xFFFFFF00) == 0x18EEFF00) { c.claims++; c.claimedAs = (uint8_t)f.id; continue; }
+        int say = -1;                   // 1 steer, 0 do not
+        float curve = 0;                // counts from straight ahead
+        if (f.ext && f.id == b.command)
+        {
+            if (fendt)
+            {
+                if (f.len == 6 && f.buf[0] == 5 && f.buf[1] == 9 && f.buf[3] == 10) say = f.buf[2] == 3 ? 1 : f.buf[2] == 2 ? 0 : -1;
+                curve = (int16_t)(f.buf[4] << 8 | f.buf[5]);
+            }
+            else if (cat)
+            {
+                if (f.len == 8 && f.buf[0] == 0xF0 && f.buf[1] == 0x1F) say = f.buf[4] == 253 ? 1 : f.buf[4] == 252 ? 0 : -1;
+                curve = (float)(f.buf[2] << 8 | f.buf[3]) - 32128;
+            }
+            else
+            {
+                if (f.len == 8) say = f.buf[2] == 253 ? 1 : f.buf[2] == 252 ? 0 : -1;
+                curve = (float)(f.buf[1] << 8 | f.buf[0]) - 32128;
+            }
+        }
+        if (say < 0) { if (!c.badCmds++) c.badFirst = chk::fmt("0x%08X len %d %02X %02X %02X", (unsigned)f.id, f.len, f.buf[0], f.buf[1], f.buf[2]); continue; }
+        if (say) { c.steerCmds++; c.lastSteerMs = ms; c.cmdDeg = fendt ? fendtWheel(curve / per) : curve / per; }
+        else { c.idleCmds++; c.lastSteerMs = 0; c.tripped = false; }
+    }
+    const bool was = c.steering;
+    c.steering = wire && c.switchOn && c.lastSteerMs && ms - c.lastSteerMs <= 300 && !c.tripped && aio.on();
+    if (c.steering && tractor.handDps != 0) { c.tripped = true; c.steering = false; }      // the driver turns the wheel: it lets go
+    if (was && !c.steering && c.tripped) stopped = true;
+    if (!wire || !aio.on()) return;
+    auto put = [&](uint32_t id, std::initializer_list<int> bytes) {
+        fake::CanFrame f;
+        f.id = id;
+        f.ext = true;
+        f.len = (uint8_t)bytes.size();
+        int i = 0;
+        for (int v : bytes) f.buf[i++] = (uint8_t)v;
+        if (d.canRx.size() < 256) d.canRx.push_back(f);
+    };
+    if (fendt && stopped) put(b.status, { 5, 10, 0 });                                      // a Fendt only says when it stops
+    if (ms - c.lastStatusMs >= 100)
+    {
+        c.lastStatusMs = ms;
+        const int curve = (int)lroundf((fendt ? fendtCurve(tractor.wheelDeg) : tractor.wheelDeg) * per);
+        const bool ready = c.switchOn && !c.tripped;
+        if (fendt) put(b.status, { 5, 10, 0, 0, curve >> 8 & 255, curve & 255, 0, 0 });
+        else if (cat) put(b.status, { 0xF0, 0x20, (curve + 32128) >> 8, (curve + 32128) & 255, ready ? 5 : 1, c.reverse ? 2 : 1, 255, 255 });
+        else put(b.status, { (curve + 32128) & 255, (curve + 32128) >> 8, c.tripped ? 80 : ready ? 16 : 0, 255, 255, 255, 255, 255 });
+    }
+    // the cab's steer button (a Fendt's is on another bus): its messages every 100 ms, held or not as the brand does
+    if (ms - c.lastButtonMs >= 100)
+    {
+        c.lastButtonMs = ms;
+        const bool down = ms < c.buttonUntilMs;
+        switch (c.brand)
+        {
+        case CanTractor::Claas:   put(0x18EF1CD2, { down ? 4 : 0, 0, 0, 0, 0, 0, 0, 0 }); break;
+        case CanTractor::CaseNH:  put(0x18FFBB03, { down ? 4 : 0, 0, 0, 0, 0, 0, 0, 0 }); break;
+        case CanTractor::Valtra:  if (down) put(0x18EF1C32, { 0x0F, 0x60, 1, 255, 255, 255, 255, 255 }); break;
+        case CanTractor::Jcb:     if (down) put(0x18EFAB27, { 0x0F, 0x60, 1, 255, 255, 255, 255, 255 }); break;
+        case CanTractor::Lindner: if (down) put(0x0CEFF021, { 0x0F, 0x60, 1, 255, 255, 255, 255, 255 }); break;
+        case CanTractor::CatLate:
+        case CanTractor::CatEarly: if (down) put(b.status, { 0x0F, 0x60, 1, 255, 255, 255, 255, 255 }); break;
+        default: break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the wheel IMU node
+static void putBe16(uint8_t* b, float v)
+{
+    const long x = lroundf(v);
+    const int16_t i = (int16_t)(x > 32767 ? 32767 : x < -32767 ? -32767 : x);
+    b[0] = (uint8_t)(i >> 8);
+    b[1] = (uint8_t)i;
+}
+
+void World::tickWheelImu(uint64_t ms)
+{
+    WheelImu& n = wimu;
+    auto& d = aio.dev;
+    if (!n.fitted || !n.powered) return;
+    n.driftDeg += n.driftDps * 0.001f;
+    if (!n.loose) n.looseDeg = tractor.wheelDeg;
+    const bool bus = n.canWired && d.canBegun && d.canBaud == 250000 && aio.on();
+    if (ms - n.lastMs >= 10)
+    {
+        float yaw = (n.onItsSide ? 0.0f : tractor.headingDeg + n.looseDeg) + n.mountDeg + n.driftDeg + 0.02f * frand(seed_);
+        if (n.upsideDown) yaw = -yaw;
+        yaw = fmodf(yaw, 360.0f);
+        if (yaw > 180.0f) yaw -= 360.0f;
+        if (yaw <= -180.0f) yaw += 360.0f;
+        float dy = yaw - n.lastYaw;
+        if (dy > 180.0f) dy -= 360.0f;
+        if (dy < -180.0f) dy += 360.0f;
+        const float rate = n.lastMs ? dy / ((ms - n.lastMs) * 0.001f) : 0.0f;
+        n.lastYaw = yaw;
+        n.lastMs = ms;
+        if (bus && d.canRx.size() < 256)
+        {
+            fake::CanFrame f;
+            f.id = 0x300;
+            f.ext = false;
+            f.len = 8;
+            putBe16(f.buf, n.imuOk ? yaw * 100.0f : 0.0f);
+            putBe16(f.buf + 2, n.imuOk ? rate * 100.0f : 0.0f);
+            f.buf[4] = n.imuOk ? 1 : 0;
+            f.buf[5] = n.counter++;
+            f.buf[6] = n.imuOk && n.src == 0 ? 4 : 7;   // (the board's chip has no QoS figure)
+            f.buf[7] = n.imuOk ? n.src : 0;         // (0 while the node is still choosing its IMU)
+            d.canRx.push_back(f);
+            n.sent++;
+        }
+    }
+    if (ms - n.lastInfoMs >= 1000)
+    {
+        n.lastInfoMs = ms;
+        if (bus && d.canRx.size() < 256)
+        {
+            fake::CanFrame f;
+            f.id = 0x301;
+            f.ext = false;
+            f.len = 8;
+            f.buf[0] = 1;                                   // its program's version
+            f.buf[1] = n.imuOk ? 100 : 0;                   // its IMU's yaw rate, Hz
+            f.buf[4] = n.imuOk && n.src == 0 ? 4 : 7;
+            const uint16_t up = (uint16_t)(ms / 60000);
+            f.buf[5] = (uint8_t)(up >> 8);
+            f.buf[6] = (uint8_t)up;
+            d.canRx.push_back(f);
+        }
     }
 }
 
@@ -732,7 +1139,7 @@ void World::noteAsk(const std::vector<uint8_t>& x)
     }
 }
 
-// A program's own clock: its hello every second, its steering packets
+// A program's own clock: its hello at 1 Hz, its steering packets
 void World::programStep(Program& a, uint64_t ms)
 {
     if (a.on)
@@ -832,6 +1239,7 @@ void World::tickNetwork(uint64_t ms)
             if (to9990.size() > 20000) to9990.erase(to9990.begin(), to9990.begin() + 10000);
             to9990.push_back({ ms, p.dst, std::string(p.data.begin(), p.data.end()) });
         }
+        if (p.dstPort == 9991 && cableIn) to9991.push_back({ ms, p.dst, std::string(p.data.begin(), p.data.end()) });
         if (p.dstPort == 2233)
         {
             if (to2233.size() > 20000) to2233.erase(to2233.begin(), to2233.begin() + 10000);
@@ -867,6 +1275,7 @@ void World::tickNetwork(uint64_t ms)
             if (rx.fromModule.size() > 4096) rx.fromModule.erase(0, 2048);
         }
         if (i == 2 && xiao.fitted && s.baud == 460800) xiaoHears(s.tx.data(), n, ms);
+        if (i == 5 && imu.kind == Imu::TM171 && imu.on && imu.answers && s.baud == imu.baud) tm171Hears(s.tx.data(), n);
         s.tx.erase(s.tx.begin(), s.tx.begin() + n);
     }
     // the USB serial: the log
@@ -1092,7 +1501,9 @@ void World::tickRules(uint64_t ms)
 void World::tick(uint64_t ms)
 {
     tickSteering(ms);
+    tickCanTractor(ms);
     tickKeya(ms);
+    tickWheelImu(ms);
     tickGnss(ms);
     tickImu(ms);
     // the switches (closed = LOW), the sensors
@@ -1284,6 +1695,10 @@ void reportRules(World& w)
         chk::must(r.key, r.violations == 0, r.what,
                   r.violations ? chk::fmt("%u ms of it, first at %llu ms: %s", r.violations, (unsigned long long)r.firstMs, r.firstDetail.c_str()) : "");
     }
+    std::string cut;                    // PGN 221 holds 60 characters: a longer text loses its end
+    for (const std::string& t : w.aow.screen) if (t.size() >= 60 && cut.empty()) cut = t;
+    chk::must("screen-text-whole", cut.empty(), "Every text on the program's screen fits (60 characters)", cut);
+    if (w.rx.port != 2) chk::must("no-wrong-port", !w.aio.logHas("nothing valid on the GPS port"), "Never says the receiver is on the wrong port when it is not");
     chk::must("no-watchdog-reset", w.aio.dev.wdtResets == 0 || w.expectWatchdog, "No watchdog restart",
               chk::fmt("%u watchdog restarts", w.aio.dev.wdtResets));
     chk::must("status-json", w.badStatus == 0, "The web page's /api/status is valid JSON", w.lastBadStatus);

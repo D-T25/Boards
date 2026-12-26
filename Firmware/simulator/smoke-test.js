@@ -24,8 +24,8 @@ const TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".
 const fail = [];
 // an AgOpenWeb web card's frame (AgOpenWeb Docs/ADD_ON_CARDS.md): no allow-modals, so alert / confirm / prompt show nothing in it
 const CARD_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
-// the whole check takes about six minutes on GitHub and grows with every page feature it opens (4 minutes in November 2026,
-// 5 min 55 s with the flow meter test); a browser that hangs must not hold the Action for hours
+// the whole check takes about five minutes on GitHub, its two halves side by side, and grows with every page feature it opens
+// (9 minutes one after the other in December 2026); a browser that hangs must not hold the Action for hours
 const watchdog = setTimeout(() => { console.log("FAILED: the check did not finish in 10 minutes"); process.exit(1); }, 10 * 60 * 1000);
 
 const server = http.createServer((q, r) => {
@@ -78,6 +78,61 @@ async function expectSoon(pg, what, sel, re, ms = 5000) {
  } catch (e) { /* reported by expect() below */ }
  await expect(pg, what, sel, re);
 }
+// no text leaves its card on the open tab, in three columns and on a phone: one value too long to stay on one line (dd.nw) pushes the
+// card's whole column out (the drill's RTCM card, 23 Dec 2026). `patch`: put in each /api/status first, for the long values that
+// the pretend module does not play
+async function inCards(pg, what, patch) {
+ await pg.evaluate(p => { const f = window.__fetch0 = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o);
+  if (!/\/api\/status/.test(String(u)) || !r.ok) return r;
+  const j = await r.json(); for (const k in p) if (j[k]) Object.assign(j[k], p[k]);
+  return new Response(JSON.stringify(j), {status: 200, headers: {"Content-Type": "application/json"}}); }; }, patch);
+ await pg.waitForTimeout(1500);
+ const was = pg.viewportSize();
+ for (const width of [1100, 360]) {
+  await pg.setViewportSize({width, height: was.height}); await pg.waitForTimeout(150);
+  const out = await pg.evaluate(() => { const l = [];
+   for (const dd of document.querySelectorAll("section:not(.hidden) .card dd")) {
+    if (!dd.offsetParent) continue;
+    const g = document.createRange(); g.selectNodeContents(dd);
+    const by = Math.round(g.getBoundingClientRect().right - dd.closest(".card").getBoundingClientRect().right);
+    if (by > 0) l.push("#" + dd.id + " «" + dd.textContent + "» by " + by + " px"); }
+   return l; });
+  if (out.length) fail.push(what + ", " + width + " px wide: text leaves its card: " + out.join(", "));
+ }
+ await pg.setViewportSize(was);
+ await pg.evaluate(() => { window.fetch = window.__fetch0; });
+}
+// the CAN tab's "Record": through its steps with "Next step", then the saved file: SavvyCAN's CSV, every frame of the recording in
+// order of time, and its notes at the end with the tractor, the identifiers by name and a marker for each step
+async function canRecording(pg, what) {
+ what += ": Record";
+ if (await pg.isVisible("#crGo")) fail.push(what + ": the recording is not folded away at first");
+ await pg.click("#crDet summary");
+ await pg.fill("#crWho", "Test tractor, 100% stock");
+ await pg.click("#crGo");
+ await expectSoon(pg, what, "#crStep", /wheels straight/);
+ await expectSoon(pg, what, "#crNote", /^step 1 of 6 · \d+ s left · \d+ frames of 6 identifiers$/);
+ for (let k = 2; k <= 6; k++) { await pg.waitForTimeout(300); await pg.click("#crNext"); await expectSoon(pg, what, "#crNote", new RegExp("^step " + k + " of 6 ")); }
+ if (await pg.isVisible("#crNext")) fail.push(what + ": the last step still offers a next one");
+ let t = "";
+ try {
+  const [dl] = await Promise.all([pg.waitForEvent("download", {timeout: 8000}), pg.click("#crStop")]);
+  if (!/^can-recording-\d{8}-\d{4}\.csv$/.test(dl.suggestedFilename())) fail.push(what + ": the file is named " + dl.suggestedFilename());
+  t = fs.readFileSync(await dl.path(), "utf8");
+ } catch (e) { fail.push(what + ": no file saved: " + e.message); return; }
+ await expect(pg, what, "#crNote", /^\d+ frames of 6 identifiers saved in Downloads \(can-recording-[\d-]+\.csv\)$/);
+ const L = t.split("\n"), rows = L.filter(l => /^\d/.test(l)), notes = L.filter(l => l[0] === "#");
+ if (L[0] !== "Time Stamp,ID,Extended,Dir,Bus,LEN,D1,D2,D3,D4,D5,D6,D7,D8") fail.push(what + ": not SavvyCAN's first line: " + L[0]);
+ const bad = rows.find(l => !/^\d{9},[0-9A-F]{8},(true|false),Rx,0,8,([0-9A-F]{2},){8}$/.test(l));
+ if (bad || rows.length < 100) fail.push(what + ": " + rows.length + " frames, one of them wrong: " + bad);
+ if (rows.some((l, i) => i && +l.slice(0, 9) < +rows[i - 1].slice(0, 9))) fail.push(what + ": the frames are not in order of time");
+ // the Keya sends 50 Hz: none left out between two answers of the module
+ const keya = rows.filter(l => l.slice(10, 18) === "07000001").map(l => +l.slice(0, 9)), gap = Math.max(...keya.slice(1).map((v, i) => v - keya[i]));
+ if (gap > 21000) fail.push(what + ": a hole of " + gap + " us between two frames of the Keya");
+ for (const w of ["# # SavvyCAN log notes v1", "# Test tractor%2C 100%25 stock", "# - 0x0CAC1CD2: ", "# ## Markers", "# - 0.000000 s: wheels straight", " s: other guidance steering"])
+  if (!notes.some(l => l.indexOf(w) >= 0)) fail.push(what + ": the notes lack " + w);
+ if (notes.some(l => l.indexOf(",") >= 0) || L.indexOf(notes[0]) <= L.lastIndexOf(rows[rows.length - 1])) fail.push(what + ": the notes are not at the end, or hold a comma");
+}
 // the pages' own question box (ask / askText / askShow in the pages) answered with OK as soon as it opens, as a person would;
 // `text` is typed into its field first (the module's password, when it asks for one). What each box said is kept for asked()
 // below. Stays on after the page reloads itself (a restart); holdAsk(pg, true) leaves the boxes to the check for a while
@@ -123,10 +178,17 @@ async function card(browser, port, src, what) {
  await pg.waitForTimeout(300); probing = false;
  return [pg, fr];
 }
+// the box shown (true) or gone (false) within 200 ms, or up to 5 s more on a busy runner: a chosen file is read before its box opens,
+// which took over 200 ms on GitHub on 24 Dec 2026 (the sprayer's, in the main run after the .hex): the check failed, nothing was
+// published and the module pages kept offering the build before
+async function askState(fr, shown) {
+ await fr.waitForTimeout(200);
+ try { await fr.locator("#ask").waitFor({state: shown ? "visible" : "hidden", timeout: 5000}); } catch (e) { /* reported below */ }
+ return (await fr.locator("#ask").isVisible()) === shown;
+}
 // the question box open in the card: its text, whether it asks to type something, inside the 480 x 320, the OK button 44 px high
 async function askShown(fr, what, re, withInput, title) {
- await fr.waitForTimeout(200);
- if (!(await fr.locator("#ask").isVisible())) { fail.push(what + ": the question box did not open"); return; }
+ if (!(await askState(fr, true))) { fail.push(what + ": the question box did not open"); return; }
  await expect(fr, what, "#askText", re);
  if (title) await expect(fr, what, "#askTitle", title);
  if ((await fr.locator("#askIn").isVisible()) !== withInput) fail.push(what + ": the question " + (withInput ? "has no field to type in" : "should not ask to type anything"));
@@ -135,8 +197,7 @@ async function askShown(fr, what, re, withInput, title) {
  if (!y || y.height < 44) fail.push(what + ": the OK button is under 44 px high (" + (y && y.height) + ")");
 }
 async function askClosed(fr, what, how) {
- await fr.waitForTimeout(200);
- if (await fr.locator("#ask").isVisible()) fail.push(what + ": " + how + " does not close the question");
+ if (!(await askState(fr, false))) fail.push(what + ": " + how + " does not close the question");
 }
 // an install box open: a wrong password typed and Install pressed. The page asks the module first (POST /api/update-check), so
 // the box stays open and says so under the field, which is emptied, and Install is on again: nothing is sent (24 Nov 2026)
@@ -287,11 +348,12 @@ async function teensy(browser, port, q, name) {
  return pg;
 }
 
-(async () => {
- await new Promise(r => server.listen(0, "127.0.0.1", r));
- const port = server.address().port;
- if (shots) fs.mkdirSync(shots, {recursive: true});
- const browser = await chromium.launch();
+// the firmware's own .hex, if the version folder has one (the Arduino IDE's export, vX.Y_AiO_WEB.ino.hex)
+const hex = fs.readdirSync(path.join(__dirname, "..")).filter(d => /^v[\d.]+_AiO_WEB$/.test(d)).sort().map(d => path.join(__dirname, "..", d))
+ .map(d => fs.readdirSync(d).filter(f => f.endsWith(".hex")).map(f => path.join(d, f))).flat().pop();
+
+// the start page, the AgOpenGPS settings page and the Teensy page
+async function teensyPages(browser, port) {
  const start = await page(browser, "http://127.0.0.1:" + port + "/Boards/", "start page");
  await expect(start, "start page", "h1", /simulator/);
  await shot(start, "start");
@@ -480,9 +542,92 @@ async function teensy(browser, port, q, name) {
   await expect(pg, what, "#problems", /^Fill in Drawbar width: empty or not a number\.$/);
   await pg.close();
  }
- for (const [q, name] of [["", "um982"], ["?gps=x20p&xiao=0&mach=0", "x20p"], ["?gps=f9p&imu=bno&motor=keya&prog=aog&mach=aog", "f9p"],
+ for (const [q, name] of [["", "um982"], ["?gps=x20p&xiao=0&mach=0", "x20p"], ["?gps=f9p&imu=bno&motor=keya&prog=aog&mach=aog&wimu=1", "f9p"],
   ["?gps=dualf9p&imu=rvc&motor=ibt2&prog=aog&mach=v26", "dualf9p"], ["?imu=none&motor=danfoss&impl=sprayer&mach=two", "noimu"], ["?mach=two", "two"]]) {
   const pg = await teensy(browser, port, q, name);
+  // tabs and cards show only with something on them: the CAN tab with a frame heard, the IMU tab with a TM171, the XIAO card with
+  // a XIAO, the dual heading's settings with two antennas, the Keya's angle row with a Keya; the radio's rows never here
+  const on = await pg.evaluate(() => Object.fromEntries(["navCan", "navImu", "xiaoCard", "dualSet", "gpsWas", "radioKB", "radio"].map(i => [i, !document.getElementById(i).classList.contains("hidden")])));
+  const want = {navCan: name === "f9p", navImu: !["f9p", "dualf9p", "noimu"].includes(name), xiaoCard: !["x20p", "dualf9p"].includes(name),
+   dualSet: !["x20p", "f9p"].includes(name), gpsWas: name === "f9p", radioKB: false, radio: true};
+  for (const i in want) if (on[i] !== want[i]) fail.push("Teensy page " + (q || "(default)") + ": #" + i + (want[i] ? " does not show" : " shows with nothing on it"));
+  // a wheel IMU node on the CAN bus beside the Keya (zWheelImu.ino): its card on Status, waiting for the tractor IMU's direction
+  if (/wimu=1/.test(q)) { await pg.click('nav button[data-t="status"]'); await expect(pg, "Teensy page " + q, "#wimuState", /^wheel IMU: drive a turn of 90 deg or more$/);
+   await expect(pg, "Teensy page " + q, "#wimuSteps", /^✓ node on the CAN bus\s+✓ tractor's own IMU\s+▸ drive a turn\s+○ drive straight 5 m$/); }
+  // the longest values: everything through the XIAO's WiFi, a radio and NTRIP at once, then a sprayer silent for 12 minutes
+  if (name === "noimu") {
+   const radio = {radio: true, radioKB: 12520, radioBps: 1318, radioOk: 123600, radioBad: 12410, radioTypes: "1006 1008 1033 1075 1085 1095 1125 1230"};
+   await pg.click('nav button[data-t="status"]');
+   await inCards(pg, "Teensy page " + q + ", Status", {net: Object.assign({aogWifi: true, rtcmViaXiao: true, rtcmKB: 12520, share: "held", shareOk: 4000, shareFailed: 12}, radio)});
+   await pg.click('nav button[data-t="machine"]');
+   await inCards(pg, "Teensy page " + q + ", Machine", {mach: {here: false, wifi: true, ago: 754, helloAgo: 754, secAgo: 754, sprayAgo: 754, pdAgo: 754, sprayN: 12345}});
+   if (!(await pg.isVisible("#mSprayCard"))) fail.push("Teensy page " + q + ": no Sprayer card once the module is silent");
+  }
+  await pg.close();
+ }
+ // the CAN tab with steer-ready tractors of the "CAN bus" choice: it names the steering controller, and each identifier the
+ // pretend tractor sends has a name in the page's list (the AgOpenGPS CANBUS firmware's identifiers)
+ for (const [can, re, tip] of [["claas", /^Heard: Claas steering controller \(0x0CAC1E13, 50 Hz\)$/, /^A Keya|^To steer it: Tractor's own steering, Claas, in Settings$/],
+  ["xerion", /^Heard: Claas Xerion steering controller \(0x0CAC1CD2, 1 Hz\)$/, /^This firmware does not steer it: .* Another guidance system talks to it \(0x0CADD21C\)\.$/],
+  ["mccormick", /^Heard: Valtra \/ Massey Ferguson \/ McCormick steering controller/], ["fendt", /^Heard: Fendt steering controller/],
+  ["jcb", /^Heard: JCB steering controller/], ["catearly", /^Heard: Cat MT \(early\) steering controller/]]) {
+  const q = "?motor=keya&can=" + can, what = "Teensy page " + q;
+  const pg = await teensy(browser, port, q, "can-" + can);
+  await pg.click('nav button[data-t="can"]');
+  await expectSoon(pg, what, "#canFind", re);
+  if (tip) await expect(pg, what, "#trTip", tip);
+  const unnamed = await pg.$$eval("#canTbl tbody tr", rs => rs.map(r => [r.cells[0].textContent, r.cells[1].textContent])
+   .filter(c => !c[1] || /^PGN /.test(c[1])).map(c => c[0]));
+  if (unnamed.length) fail.push(what + ": the CAN tab does not name " + unnamed.join(", "));
+  if (can === "xerion") {
+   // every button of the tabs has one of the page's looks: one without a class is the browser's own small grey button
+   const bare = await pg.$$eval("button:not([class]):not(nav button):not(#ask button)", bs => bs.map(x => x.id || x.textContent));
+   if (bare.length) fail.push(what + ": buttons without the page's look: " + bare.join(", "));
+   await canRecording(pg, what);
+  }
+  await pg.close();
+ }
+ // nothing at all on the CAN bus, as with CAN H and CAN L swapped: the tab, opened from Settings, says what to try
+ {
+  const what = "Teensy page (nothing on the CAN bus)", pg = await teensy(browser, port, "?park=1", "can-nothing");
+  await answerAsk(pg);
+  await pg.click('nav button[data-t="settings"]');
+  await pg.click('#fs a[data-go="can"]');
+  await expectSoon(pg, what, "#canFind", /^Nothing heard on the CAN bus$/);
+  await expect(pg, what, "#trTip", /^Not one frame since start-up\. .* swap CAN H and CAN L/);
+  await pg.close();
+ }
+ // a tractor steered through its own CAN bus (zTractorCan.ino): its brand chosen on the Settings tab, after the page's own question
+ // (what the bus says, what then happens), its card on the CAN tab, and another brand than the one heard
+ {
+  const q = "?can=claas&park=1", what = "Teensy page " + q;
+  const pg = await teensy(browser, port, q, "tractor-can"), nav = t => pg.click('nav button[data-t="' + t + '"]');
+  await answerAsk(pg);
+  await nav("can");
+  await expectSoon(pg, what, "#trTip", /^To steer it: Tractor's own steering, Claas, in Settings$/);
+  await pg.click("#trTip a");
+  for (const [brand, ask, big, tip] of [["1", /^Steer a Claas through its own CAN bus\?\s+Its steering controller is heard/, /^Claas: ready$/, /^The module steers it through this bus\.$/],
+   ["3", /^Steer a Case IH \/ New Holland .*\s+Careful: the CAN bus has a Claas steering controller, not this one/, /^Case IH \/ New Holland: autosteer blocked$/, /^Another brand's steering is on the CAN bus\. Heard: Claas\. Choose the tractor's brand in Settings$/]]) {
+   await pg.waitForTimeout(500);   // (the tab reads the settings again as it opens)
+   await pg.selectOption('#fs select[name="tractorBrand"]', brand);
+   await pg.click('#fs button[type="submit"]');
+   await expectSoon(pg, what, "#setMsg", /^Saved\.$/);
+   const said = (await asked(pg)).join(" | ");
+   if (!ask.test(said)) fail.push(what + ": brand " + brand + ": the question says «" + said + "»");
+   await nav("can");
+   await expectSoon(pg, what, "#canFind", big); await expect(pg, what, "#trTip", tip);
+   await nav("settings");
+  }
+  await nav("status");
+  await expectSoon(pg, what, "#alert", /Autosteer blocked: another brand's steering is on the CAN bus \(Case IH \/ New Holland\)/);
+  await pg.close();
+ }
+ {
+  const q = "?motor=can", what = "Teensy page " + q, pg = await teensy(browser, port, q, "tractor-can-steers");
+  await pg.click('nav button[data-t="can"]');
+  await expectSoon(pg, what, "#canFind", /^Case IH \/ New Holland: steering$/);
+  await expect(pg, what, "#trDeg", /^measured -?[\d.]+° · commanded -?[\d.]+°$/);
+  await expect(pg, what, "#trBtn", /^heard · pressed 1×$/);
   await pg.close();
  }
  // a restart with an X20P (Renato, 8 Dec 2026): until the receiver is identified again (its UBX-MON-VER answer), the GPS tab
@@ -512,9 +657,6 @@ async function teensy(browser, port, q, name) {
   if (um && !(await pg.locator("#gUm").isVisible())) fail.push(what + ": the UM982 command card is missing with the UM982 identified");
   await pg.close();
  }
- // the firmware's own .hex, if the version folder has one (the Arduino IDE's export, vX.Y_AiO_WEB.ino.hex)
- const hex = fs.readdirSync(path.join(__dirname, "..")).filter(d => /^v[\d.]+_AiO_WEB$/.test(d)).sort().map(d => path.join(__dirname, "..", d))
-  .map(d => fs.readdirSync(d).filter(f => f.endsWith(".hex")).map(f => path.join(d, f))).flat().pop();
  // a parked tractor: the settings saved, a gyro calibration, the firmware's own .hex installed, the previous one put back
  {
   const what = "Teensy page, parked";
@@ -640,6 +782,7 @@ async function teensy(browser, port, q, name) {
   await bat(pg, "X20P", "aio-update-x20p-gps.bat", ['@echo off\r\n', 'set "EXE=%~dp0ubxfwupdate.exe"', 'set "BIN=%~dp0UBX_20_HPG212.5c1b96e8ee887898483da8b094ad196c.bin"',
    'set "SYS=%SystemRoot%\\System32"', '"%SYS%\\curl.exe" -fL --connect-timeout 20 -m 600 -o "%EXE%" "https://raw.githubusercontent.com/lansalot/AOGConfigOMatic/cd8800f98c1d80fda9a3da470d6875cceb4f43b9/AOGConfigOMatic/ubxfwupdate.exe"',
    '"%EXE%" -p 192.168.5.126:2218 -b 460800:9600:460800 --no-fis 1 -s 1 -t 1 -C 1 -R 1 -v 2 "%BIN%"\r\nif errorlevel 1 goto failed\r\n', "save it from u-blox's ZED-X20P page",
+   "\r\necho No receiver data on the GPS tab a minute after Stop: cut the board's power for 10 s.\r\ngoto end\r\n",
    '\r\n:ask\r\npause\r\n"%PS%" -NoProfile -Command "try{$j=(Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 \'http://192.168.5.126/api/rxpass\').Content|ConvertFrom-Json}catch{exit 2};if($j.on -and $j.port -eq 0 -and $j.rawBaud -eq 460800){exit 0};exit 1"\r\nif errorlevel 2 goto nomodule\r\nif errorlevel 1 goto nobridge\r\n',
    '"%PS%" -NoProfile -Command "if((Get-FileHash -Algorithm SHA256 -LiteralPath $env:EXE).Hash -ne \'cd9dc0b3584eb3341d1731e05f9dc15a4816193a150d11266059fafff3466f93\'){exit 1}" || goto badexe',
    '"%PS%" -NoProfile -Command "if((Get-FileHash -Algorithm MD5 -LiteralPath $env:BIN).Hash -ne \'5c1b96e8ee887898483da8b094ad196c\'){exit 1}" || goto badbin'], ["UBX113.bin", "certutil", "find.exe", "\r\ncurl", "Not checked"]);
@@ -764,6 +907,10 @@ async function teensy(browser, port, q, name) {
   if (!(await dotShown(pg, 'nav button[data-t="firmware"]'))) fail.push(what + ": the Firmware tab shows no dot");
   await pg.close();
  }
+}
+
+// the XIAO, seed drill and sprayer pages
+async function modulePages(browser, port) {
  // the XIAO page
  {
   const what = "XIAO page";
@@ -1425,6 +1572,10 @@ async function teensy(browser, port, q, name) {
   }
   await pg.close();
  }
+}
+
+// the Teensy page in a web card, and in the Implement role
+async function teensyPagesMore(browser, port) {
  // the Teensy page inside a web card: Restart Teensy asks yes / no; a chosen .hex without the update page inside is shown in the
  // box with the warning, and Install waits for "Install it anyway"
  {
@@ -1473,19 +1624,53 @@ async function teensy(browser, port, q, name) {
   await answerAsk(pg);
   await pg.waitForTimeout(2500);
   const shown = () => pg.evaluate(() => [...document.querySelectorAll("section:not(.hidden) .card")].filter(c => c.offsetParent !== null)
-   .map(c => (c.querySelector("h2").innerText || "").trim().toLowerCase()));
+   .map(c => (c.querySelector("h2").innerText || "").replace("?", "").trim().toLowerCase()));
   const has = (l, n) => l.some(x => x === n);
   let c = await shown();
   if (!has(c, "steering")) fail.push(what + ": a tractor's module shows no Steering card on Status (" + c.join(", ") + ")");
   await pg.click('nav button[data-t="settings"]'); await pg.waitForTimeout(700);
   c = await shown();
-  for (const n of ["operating mode", "autosteer safety", "steering"]) if (!has(c, n)) fail.push(what + ": a tractor's module shows no «" + n + "» card in Settings");
+  for (const n of ["operating mode", "autosteer safety", "steering", "module role"]) if (!has(c, n)) fail.push(what + ": a tractor's module shows no «" + n + "» card in Settings");
+  // Settings and GPS have a short text in view under each option, no "?"
+  for (const t of ["settings", "gps"]) {
+   const bad = await pg.evaluate(t => { const s = document.getElementById("t-" + t); return [s.querySelectorAll(".q, .why").length, t === "gps" ? 0 : [...s.querySelectorAll(".opt")].filter(o => o.offsetParent && !(o.querySelector("small") || {innerText: ""}).innerText.trim()).length]; }, t);
+   if (bad[0] || bad[1]) fail.push(what + ": the " + t + " tab has " + bad[0] + " folded texts and " + bad[1] + " options without a text");
+  }
+  // the Guide button at the top opens the docs at the section of the tab in view
+  for (const [t, h] of [["log", "messages"], ["settings", "settings"]]) {
+   await pg.click('nav button[data-t="' + t + '"]');
+   const u = await pg.getAttribute("#guide", "href");
+   if (!u.endsWith("/AgOpenWeb-Fork-Doc/modules/steer-module-page/#" + h)) fail.push(what + ": the Guide button of the " + t + " tab goes to " + u);
+  }
+  // the long notes of the other tabs are behind a "?" on the card's title: closed, open, closed
+  // (nothing on its CAN bus, so the tab has no button yet: the link in Settings opens it, and then the button stays)
+  if (await pg.isVisible("#navCan")) fail.push(what + ": the CAN tab shows with nothing on the bus");
+  await pg.click('#t-settings a[data-go="can"]'); await pg.waitForTimeout(1300);
+  if (!(await pg.isVisible("#navCan")) || !(await pg.isVisible("#t-can"))) fail.push(what + ": the CAN tab's link in Settings does not open it");
+  // a question of the CAN tab with no answer (the module restarting) must not stop the page: it goes on asking
+  await pg.evaluate(() => { const f = window.fetch; let n = 0; window.fetch = (u, o) => /\/api\/can/.test(String(u)) && !n++ ? Promise.reject(new TypeError("Failed to fetch")) : f(u, o); });
+  await pg.waitForTimeout(1500);
+  const up = await pg.textContent("#up");
+  await pg.waitForFunction(u => document.getElementById("up").textContent !== u, up, {timeout: 5000}).catch(() => fail.push(what + ": the page stops after a question of the CAN tab without an answer"));
+  {
+   const q = pg.locator("#t-can .card:has(.why) .q").first(), why = pg.locator("#t-can .card:has(.why) .why").first();
+   if (await why.isVisible()) fail.push(what + ": the CAN tab's long note is not folded");
+   await q.click();
+   if (!(await why.isVisible())) fail.push(what + ": the «?» of the CAN tab shows no text");
+   await q.click();
+   if (await why.isVisible()) fail.push(what + ": the «?» of the CAN tab does not fold its text again");
+  }
+  await pg.click('nav button[data-t="settings"]'); await pg.waitForTimeout(300);
   await pg.selectOption("select[name=role]", "1");
   await pg.click("#fs button[type=submit]");
   await expectSoon(pg, what, "#roleMsg", /^Implement saved: it takes effect when the module restarts\.$/);
-  await pg.click("#roleRestart");
-  try { await pg.waitForFunction(() => document.body.classList.contains("impl"), null, {timeout: 15000}); }
+  await pg.click("#roleRestart"); await pg.waitForTimeout(300);
+  await pg.click('nav button[data-t="can"]');   // left on the CAN tab, which an implement's GPS does not have
+  try { await pg.waitForFunction(() => document.body && document.body.classList.contains("impl"), null, {timeout: 15000}); }
   catch (e) { fail.push(what + ": the page does not know it is an implement's GPS after the restart"); }
+  if (await pg.isVisible('nav button[data-t="can"]') || await pg.isVisible("#t-can")) fail.push(what + ": the CAN tab still shows");
+  if (!(await pg.isVisible("#t-status"))) fail.push(what + ": the CAN tab was open and Status does not take its place");
+  await pg.click('nav button[data-t="settings"]'); await pg.waitForTimeout(300);
   await expect(pg, what, "#hdr", /192\.168\.5\.130$/);
   await expect(pg, what, "#ttl", /^Teensy · Implement$/);
   const tab = "Simulator · Teensy · Implement · " + await pg.evaluate(async () => (await (await fetch("/api/status")).json()).net.mdns);
@@ -1545,6 +1730,10 @@ async function teensy(browser, port, q, name) {
   if (await pg.locator("#modeSel").isVisible()) fail.push(what + ": the sentence choice still shows in Connections");
   if (!(await pg.locator("#alert.hidden").count())) fail.push(what + ": a warning shows: «" + (await pg.locator("#alert").innerText()) + "»");
   await shot(pg, "teensy-implement-status");
+  // the tractor's radio base on the drill, as in the field on 23 Dec 2026
+  await expectSoon(pg, what, "#rtcmT", /^Radio, via the tractor$/);
+  await expect(pg, what, "#rtcmFrom", /^the tractor's module 192\.168\.5\.126$/);
+  await inCards(pg, what + ", Status", {net: {rtcmKB: 252, rtcmBps: 518, rtcmOk: 2360, rtcmTypes: "1005 1074 1084 1094 1230"}});
   // the Messages say what an implement's GPS does with the program's hello, not which of the program's sentences it sends
   await expectSoon(pg, what, "#log", /Program: AgOpenWeb \(hello from 192\.168\.5\.10\), not answered: this module is an implement's GPS/, 12000);
   if (/Automatic mode: standard sentences|sent as \$GNTHS/.test((await pg.locator("#log").textContent()).split("Implement mode: no steering").pop()))
@@ -1568,12 +1757,16 @@ async function teensy(browser, port, q, name) {
   await pg.click("#fs button[type=submit]");
   await expectSoon(pg, what, "#roleMsg", /^Implement saved: it takes effect when the module restarts\.$/);
   await pg.click("#roleRestart");
-  try { await pg.waitForFunction(() => document.body.classList.contains("impl"), null, {timeout: 15000}); }
+  try { await pg.waitForFunction(() => document.body && document.body.classList.contains("impl"), null, {timeout: 15000}); }
   catch (e) { fail.push(what + ": the page does not know it is an implement's GPS after the restart"); }
   await pg.click('nav button[data-t="status"]'); await pg.waitForTimeout(1500);
   await expectSoon(pg, what, "#dualBase", /^121\.4 cm · carrSoln/);
   await pg.close();
  }
+}
+
+// the modules' pages with the network lost, other modules on it, and an odd network name
+async function modulePagesMore(browser, port) {
  // the seed drill's module with the network cable unplugged: sections closed, the program's request still outlined
  {
   const what = "Seed drill page, network lost";
@@ -1650,6 +1843,16 @@ async function teensy(browser, port, q, name) {
   if (await pg.evaluate(() => window.__ran)) fail.push(what + ": a script in the network name ran");
   await pg.close();
  }
+}
+
+(async () => {
+ await new Promise(r => server.listen(0, "127.0.0.1", r));
+ const port = server.address().port;
+ if (shots) fs.mkdirSync(shots, {recursive: true});
+ const browser = await chromium.launch();
+ // the Teensy's pages and the modules' side by side: the check mostly waits, and one after the other took 9 of its 10 minutes
+ await Promise.all([teensyPages(browser, port).then(() => teensyPagesMore(browser, port)),
+  modulePages(browser, port).then(() => modulePagesMore(browser, port))]);
  await browser.close();
  server.close();
  clearTimeout(watchdog);

@@ -14,7 +14,7 @@ other pins, PCA9685 outputs, QNEthernet, so its code cannot be copied here as it
 
 It provides:
 - GNSS: UM982 (dual antenna, HPR), u-blox F9P / X20P (single), or dual F9P (second F9P on the GPS2 port)
-- IMU: TM171 or BNO085 (RVC on Serial5, or I2C), roll always, heading when there is no dual heading
+- IMU: TM171, BNO085 (RVC on Serial5, or I2C) or LSM6DSK320X (I2C), roll always, heading when there is no dual heading
 - Output to the program on UDP 9999: AgOpenWeb "standard set" or AgOpenGPS "classic" `$PAOGI` / `$PANDA`
 - Autosteer: Cytron / IBT2 / Danfoss through the PWM outputs, or a Keya motor on CAN3
 - Autosteer safety: WAS check, angle / speed cut-offs, Keya heartbeat, hardware watchdog, crash report
@@ -65,7 +65,8 @@ files in alphabetical order, generates prototypes for the functions, and compile
   why most files start with `z` (they come after `Autosteer.ino`, `AutosteerPID.ino`, `KeyaCANBUS.ino`,
   `TM171.ino`).
 - When an earlier file needs a name from a later one, declare it in the matching `z*.h` header (e.g.
-  `keyaLost` is declared `extern` in `zSafety.h`) and include that header at the top of `v4.5_AiO_WEB.ino`.
+  `keyaLost` is declared `extern` in `zSafety.h`, `wimuFrame` / `wimuJson` in `zWheelImu.h` for `KeyaCANBUS.ino` and
+  `zWeb.ino`) and include that header at the top of `v4.5_AiO_WEB.ino`.
 - The `.cpp` / `.c` files (`BNO08x_AOG.cpp`, `zADS1115.cpp`, `FlashTxx.c`) are compiled separately and see
   only what they include.
 - Do not add a `.cpp` that uses globals from the `.ino` files without `extern` declarations in a header.
@@ -83,6 +84,9 @@ Firmware/
 │   ├── COPYING                   # GPL v3
 │   ├── v4.5_XIAO_ESP32/          # the XIAO ESP32C3 / S3 program (separate Arduino sketch)
 │   └── v4.5_XIAO_ESP32_bin/      # the XIAO program compiled (.bin, also _USB.bin)
+├── WheelImu_Node/                # the wheel IMU node (WheelImu_Board on the knuckle, CAN 0x300; zWheelImu.ino reads it)
+├── WheelImu_Node_bin/            # the node compiled (WheelImu_Node.bin, install over USB-C at 0x0)
+├── simulator/                    # the web pages with a pretend module (GitHub Pages)
 └── *.png                         # screenshots of the web pages
 ```
 
@@ -101,7 +105,11 @@ The files are flat, but they group into modules like the AiO 26 `lib/aio_*` fold
 |------|---------|
 | `Autosteer.ino` | Pins, steer settings / config (EEPROM 10 / 40 / 60), WAS (ADS1115) and WAS map, switches, min / max speed, UDP 8888 PGNs (`ReceiveUdp`), 40 / 100 Hz `autosteerLoop()` (`steerLoopApply`), PGN 253 / 250 |
 | `AutosteerPID.ino` | PID and output: Cytron, IBT2, Danfoss, Keya; soft start |
-| `KeyaCANBUS.ino` | Keya on CAN3 (250 kbit/s): heartbeat, enable / speed commands, its current smoothed (`keyaAmps`, the kickout sensor), slip |
+| `KeyaCANBUS.ino` | Keya on CAN3 (250 kbit/s): heartbeat, enable / speed commands, its current smoothed (`keyaAmps`, the kickout sensor), slip; up to 4 frames a pass, the standard (11-bit) ones to `wimuFrame` |
+| `zKeyaZero.ino` | a Keya without a WAS (`keyaWas` in Autosteer.ino): its wheel zero, found per GPS epoch while driving straight (`keyaZeroEpoch`, from `gnssProcess` after `wheelAngleFromHeading`), set by `/api/keya` act=zero, forgotten when the heartbeat is lost (`keyaZeroForget` in `keyaCheck`); until known `keyaZeroCheck` blocks autosteer like `keyaCheck` (`kzBlock`, `SO_KEYA_ZERO`); JSON `steer.keya.zero`, `steer.kzKnown` / `kzBlock` |
+| `zCanMonitor.ino` | the CAN tab: every frame `KeyaBus_Receive()` reads counted by identifier (`canMonitorFrame`, table in DMAMEM, 64 identifiers) and kept one by one for the page's "Record its CAN bus" (`canLogText`, the last 4096 in DMAMEM; FlexCAN's `overrun` flag counted as lost), `/api/can` (GET the table, `?from=` the frames, POST act=clear), `steer.can` in the status; only listens |
+| `zTractorCan.ino` / `.h` | a steer-ready tractor through its own CAN bus (CAN3), ported from the official `AIO_v4_CANBUS_Firmware` (GPL v3): the brand chosen in Settings (`tractorBrand`, EEPROM 292; `tractorSteer()` = chosen, no Keya, not an implement), off by default and then nothing is sent. Order: Keya, tractor brand, wheel IMU, WAS. `tcanFrame` from `KeyaBus_Receive()`, `tcanPid` instead of the PWM and `tcanDrive` instead of the motor output (AutosteerPID.ino), the loop at 25 Hz (`steerLoopApply`), `tcanPressed` = the tractor's button (Button mode). `tcanSteerCheck` / `tcanFollowBad` block autosteer (`tcBlock`, `SO_TRACTOR`, why = `TractorWhy`); JSON `steer.tractor`, only with a brand chosen. Never tried on a tractor |
+| `zWheelImu.ino` / `.h` | the wheel IMU node on CAN3 (id 0x300 yaw, 0x301 health): shown as a test, or, chosen in Settings (`wasFrom`, EEPROM 288, `wasIsImu()`), the wheel angle autosteer steers by instead of the WAS. Wheel angle = the node's yaw changes minus the tractor IMU's (`imuYawUs` stamps each new tractor yaw in TM171.ino / zImu.ino), zero / scale / drift per turn learned from the GPS (bicycle model, `wheelbaseM`), 5-minute history in DMAMEM, JSON `steer.wimu`, `/api/wimu`. How it is fitted and set is checked in the first turn (`wimuTrackCheck`, `wimuFitCheck`, states `WS_*`); as the WAS, `wimuSteerCheck` blocks autosteer until the angle is known and cuts it when an IMU is lost or it does not match the GPS (`wimuOdd`, `SO_WHEEL_IMU`) |
 | `zSafety.ino` / `.h` | WAS check, why autosteer went off, PGN 221 text to the program, watchdog, crash hook, boot reason, `loopStep` names, the chip's temperature (`cpuTempTick`) |
 | `zADS1115.cpp` / `.h` | ADS1115-Lite (WAS on I2C, Wire1) |
 
@@ -120,7 +128,9 @@ The files are flat, but they group into modules like the AiO 26 `lib/aio_*` fold
 ### IMU
 | File | Purpose |
 |------|---------|
-| `zImu.ino` / `.h` | Which IMU is there (TM171, BNO085 RVC, BNO085 I2C), BNO085 reading; frozen-IMU check (`imuFreezeCheck`: the same roll and heading for 3 s while driving → PGN 221 warning, `imuFrozen`) |
+| `zImu.ino` / `.h` | Which IMU is there (TM171, BNO085 RVC, BNO085 I2C, LSM6DSK320X I2C), BNO085 and LSM6DSK320X reading; frozen-IMU check (`imuFreezeCheck`: the same roll and heading for 3 s while driving → PGN 221 warning, `imuFrozen`) |
+| `zRollCheck.ino` | The roll check (README "Roll check"): with a dual heading RTK fixed, the IMU's roll (`r` in `gnssProcess`) against the antennas' (`epochDualRoll`); learns which way it counts (correlation) and the normal difference (EEPROM 264), then a PGN 221 warning when it moves 1.5° for a minute; only a warning; JSON `dual.rck`, `act=rollrelearn` on `/api/imu` |
+| `zStartDir.ino` | The start direction test (README "Start direction test"): it only MEASURES whether the IMU's accelerometer tells forward from reverse at a start from standstill, nothing is sent to the program. Samples from the TM171's object 41 (`startDirTm171Raw`, its raw output switched on for the session by `tm171RawLoop` in TM171.ino, never saved, never written with autosteer engaged, let go when the roll-pitch-yaw rate falls) or the LSM6DSK320X's registers (`lsmRawRead` in zImu.ino, 25 Hz); `startDirEpoch(now)` after `rollCheckEpoch` in zHandlers.ino; the choice at EEPROM 296; JSON `tm.sdir` (full status only), `act=startdir&on=1|0` on `/api/imu`. The method and its numbers are in the file's header; harness `user_start_dir.cpp` |
 | `TM171.ino` | TM171 on Serial5: reading, and the gyro calibration from the web page (commands on TX5, pin 20: needs a wire to the TM171 RXD) |
 | `BNO08x_AOG.cpp` / `.h` | SparkFun BNO080 library (MIT), AgOpenGPS version |
 
@@ -154,7 +164,9 @@ AgOpenWeb / AgOpenGPS (tablet)
 Receiver (Serial7, 460800) ──► parser (GGA, VTG, HPR) + ubxFeed() ──► gnssProcess() ──► UDP 9999
 IMU (Serial5 or I2C) ──► imuProcess() ──► roll, heading
 GPS2 port (Serial2, 460800) ──► dualF9pProcess() or xiaoProcess()
-Keya (CAN3) ◄──► KeyaBus_Receive() / AutosteerPID.ino
+Keya (CAN3) ◄──► KeyaBus_Receive() / AutosteerPID.ino; every frame also ──► canMonitorFrame() (zCanMonitor.ino; CAN tab)
+Tractor's steering controller (CAN3, a brand chosen) ◄──► tcanFrame() / tcanDrive() (zTractorCan.ino), 25 Hz
+Wheel IMU node (CAN3, id 0x300) ──► KeyaBus_Receive() ──► wimuFrame() (zWheelImu.ino; the page, and the wheel angle when chosen)
 Machine module .123 ──► UDP 9999 in ──► machineLoop() ──► web page Machine tab
 Browser ──► port 80 ──► webLoop() (zWeb.ino)
 ```
@@ -172,7 +184,8 @@ choose) → `gnssFlushAfterSetup` → `wdtStart` (2 s hardware watchdog).
 | Step | Part |
 |------|------|
 | 14 | `netPoll()` network stack |
-| 1 | `KeyaBus_Receive()` |
+| 1 | `KeyaBus_Receive()` (Keya, wheel IMU frames) |
+| 16 | `wimuLoop()`: the wheel IMU's tractor yaw, lost node, history (zWheelImu.ino) |
 | 2 | USB serial (`!AOGR1` / `!AOGED`, bytes to the receiver) |
 | 3 | receiver bytes → UBX / NMEA parser |
 | 4 | `udpNtrip()` |
@@ -244,7 +257,7 @@ interrupts off and the LPUART FIFO is small; the Teensy answers a repeated `seq`
 The WiFi bridge (22 Nov 2026, README "WiFi bridge"): 146 a datagram a program on the XIAO's own WiFi sent to UDP 8888
 (XIAO → Teensy: `[its IP, 4 bytes][the datagram]`, taken by `programPacket(..., viaXiao = true)`), 147 its corrections
 from UDP 2233 (XIAO → Teensy, to the receiver), 148 a datagram for that program's UDP 9999 (Teensy → XIAO, which sends it
-to that address only), 149 the bridge's state (Teensy → XIAO, once a second and at each change: `[version 1][0 free /
+to that address only), 149 the bridge's state (Teensy → XIAO, at 1 Hz and at each change: `[version 1][0 free /
 1 a program on the cable has the module / 2 the program on the WiFi has it][0]`; a XIAO that does not hear it sends no 146;
 version 2: it knows 150 / 151; version 3: 152 too). The module's page through the XIAO (XIAO README "The module's page through the XIAO"): 150 a
 browser's request on the XIAO's port 8080 (XIAO → Teensy: `[1 open][session][window LE16]`, `[2][session][offset LE16][bytes]`,
@@ -277,6 +290,9 @@ One page (`/`) with tabs, drawn by JavaScript from JSON endpoints:
 | `/api/revert` | POST | `apiRevert`: back to the previous firmware kept in the flash (zOTA.ino) |
 | `/api/rxpass` | GET / POST | `apiRxPassGet` / `apiRxPassPost`: the receiver bridge (act=start port=0/1 baud=N, act=baud, act=stop = restart); while it is on every other POST but `/api/reboot` and `/goform/setPortConfig` (the bridge's speed, below) is refused (409), and `/api/ota` too |
 | `/goform/setPortConfig` | GET / POST | `apiSetPortConfig`: u-blox's `ubxfwupdate` given `-p <address>:2218` takes the module for a u-blox network serial server and asks for each speed here (`portNum=17&baudRate=N`): the plain TCP speed, as act=baud; fields in the query or a POST form body; portNum missing or not 17 refused (400), the bridge off 409, another device than the bridge's PC 409 (`rxPassIsPc`, `webFrom`); a speed asked while the one before still waits for the PC's bytes is queued after it (`nextBaud`, `rxPassRawBaud`), a third one refused (409) |
+| `/api/wimu` | GET | `apiWimu`: the wheel IMU's history as CSV rows from `?from=` (`wimuCsv`), first line `next,<10 digits>` = the row to ask from next (below `from`: the module restarted, the page says the file is cut short); 120 rows at most (`WIMU_CSV_ROWS`, written by hand: a page never holds the loop); a bad `from` 400 |
+| `/api/can` | GET / POST | `apiCanGet` / `apiCanPost`: the CAN monitor's table (zCanMonitor.ino); act=clear empties it. GET `?from=N`: the frames from number N on as text, first line `<first>,<next>,<lost by the chip>` (10 digits each; `first` above N: let go of; `next` below N: the module restarted), then a line each: `micros()` hex, `x` / `s` (29 / 11-bit), identifier, data; a bad `from` 400 |
+| `/api/keya` | POST | `apiKeyaPost`: act=zero, a Keya without a WAS: "The wheels are straight now" (zKeyaZero.ino); refused while autosteer is engaged (409) |
 | `/api/reboot` | POST | restart |
 | `/api/ota` | POST | firmware upload (zOTA.ino) |
 
@@ -303,6 +319,9 @@ there; the Action only checks that the pages open without errors. Its README say
 | 200 | `WebSettings cfg` (magic 0x5A17, version 2, checksum) | web page |
 | 240 | the module's role: magic 0x524C ("RL"), role (0 tractor, 1 implement), role ^ 0xA5; anything else reads as tractor (`roleLoad`, zSettings.ino). Not reset by the page's defaults; read once at start-up | web page (`role` in `/api/settings`) |
 | 256 | the board LEDs' meanings: magic 0x4C44 ("LD"), mode (0 AiO 26, 1 old AiO v4), mode ^ 0xA5; anything else reads as AiO 26 (`ledModeLoad`, zSettings.ino). Reset by the page's defaults; used at once | web page (`ledMode` in `/api/settings`) |
+| 264 | the roll check (zRollCheck.ino `RollCheckRecord`, 20 bytes): magic 0x5243 ("RC"), version 1, which way the IMU's roll counts, the IMU type and axis swap it was learned with, the normal difference antennas minus IMU and its spread, a check byte; anything else (0xFF after Learn again) reads as nothing learned. Not reset by the page's defaults | the firmware, once learned (`rckSave`); wiped by `act=rollrelearn` on `/api/imu` |
+| 292 | the tractor steered through its own CAN bus: magic 0x4354 ("TC"), brand (`TractorBrand`, 0 none), brand ^ 0xA5; anything else reads as none (`tractorLoad`, zSettings.ino). Reset by the page's defaults; used at once, refused while autosteer is engaged | web page (`tractorBrand` in `/api/settings`) |
+| 296 | the start direction test switched on (zStartDir.ino): magic 0x5344 ("SD"), on (0 or 1), on ^ 0xA5; anything else reads as off (`startDirLoad`, `choiceLoad`). Not reset by the page's defaults | web page (`act=startdir` on `/api/imu`) |
 | 1024 | the installation note: magic 0x4E54, length (2 bytes), up to 1200 bytes of text (`cfgNote`, zSettings.ino) | web page (`/api/note`) |
 
 The addresses must not move: settings must survive a firmware update.
@@ -321,11 +340,11 @@ The addresses must not move: settings must survive a firmware update.
 |------------|----------|
 | Serial7 (28 RX / 29 TX) | GNSS receiver, 460800 |
 | Serial5 | TM171 or BNO085 RVC, 115200. TX5 (pin 20) is not wired on the board: the TM171 calibration needs a wire to the TM171 RXD |
-| Wire (18 / 19) | BNO085 on I2C |
+| Wire (18 / 19) | BNO085 (0x4A / 0x4B) or LSM6DSK320X (0x6A / 0x6B) on I2C |
 | Wire1 | ADS1115 (WAS) |
 | Serial3 | correction radio (XBee), 115200 |
 | Serial2 (7 RX / 8 TX) | GPS2 port: second F9P or XIAO, 460800 |
-| CAN3 (30 / 31) | Keya, 250 kbit/s |
+| CAN3 (30 / 31) | Keya and the wheel IMU node, 250 kbit/s |
 | 2 / 3 / 4 | PWM1 (Cytron PWM, IBT2 LPWM) / PWM2 (IBT2 RPWM) / DIR1 (Cytron DIR, IBT2 enable) |
 | 32 / 34 / 37 | steer switch / work switch / remote |
 | A17 / A10 | current sensor / pressure sensor |
@@ -381,6 +400,10 @@ The addresses must not move: settings must survive a firmware update.
     padding, to the next block; `diag.ram.stackFree` 46 KB -> 10 KB). New code that is not time-critical (web page
     answers, JSON, set-up, text) gets `FLASHMEM`; keep the steering, GNSS, IMU and anything that runs during a flash
     write (FlasherX, `FlashTxx.c` RAMFUNC) in RAM. The GitHub check fails under 32 KB "free for local variables".
+    Variables count too, and `.data` (in RAM1) ends with the vector table, aligned to 1 KB: it grows in 1 KB jumps. String
+    literals go there even in `FLASHMEM` functions, and so do gcc's tables for a `switch` that returns constants (`CSWTCH`):
+    write new texts and JSON keys as `PSTR("...")` and name lists as a `PROGMEM` char table (21 Dec 2026, `zRollCheck.ino`,
+    `zKeyaZero.ino`). Compare `.data` and the gap before `_VectorsRam` with main (`arm-none-eabi-nm -n`).
 14. **XIAO web answers never hold up its loop** (13 Nov 2026): the XIAO program serves its page through
     `LinkWebServer`, a `WebServer` whose writes take what the connection takes and keep `linkPoll()` (the link to the
     Teensy and, since 22 Nov 2026, the WiFi bridge) going while
@@ -401,7 +424,7 @@ The addresses must not move: settings must survive a firmware update.
     (17 Nov 2026): on an even millisecond `| 1` is one millisecond ahead, the unsigned `now - timer` of the same loop
     pass reads four billion and `>= delay` is true at once (the kickout delay and the WAS check's two times were
     skipped that way, about every second time). Every stamp uses it since 21 Nov 2026 (about 40 were still `| 1`: a
-    "once a second" job ran twice, "heard lately" read no, a page time read 49 days); the XIAO has its own (`xLink.h`).
+    1 Hz job ran twice, "heard lately" read no, a page time read 49 days); the XIAO has its own (`xLink.h`).
     A stamp taken with `millis()` can still be a millisecond ahead of a `now` read earlier in the pass: compare those
     with `tmElapsed()` (`TM171.ino`, signed).
 16. **Everything for the program goes through `progSend()` or `sendLine()`** (22 Nov 2026, the WiFi bridge): they

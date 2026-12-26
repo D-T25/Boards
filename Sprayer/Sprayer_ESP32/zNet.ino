@@ -49,7 +49,7 @@ static const char* staWhy()
     return "the network did not let it in";
 }
 
-// Once a second (wifiWatch): the reason in the log when it changes
+// At 1 Hz (wifiWatch): the reason in the log when it changes
 static void staWhyTick()
 {
     static const char* told = "";
@@ -90,7 +90,7 @@ void wifiStart()
     logEvent("own network '%s' at %s%s", cfg.apSsid.c_str(), apIp().toString().c_str(), sta ? ", joining the tractor network" : ", tractor network not set");
 }
 
-// Once a second: say when the tractor network comes and goes
+// At 1 Hz: say when the tractor network comes and goes
 void wifiWatch()
 {
     staWhyTick();
@@ -321,7 +321,7 @@ static void apiStatus()
     bool first = true;
     for (uint8_t k = 0; k < 12; k++)
     {
-        const char* line = eventLog[(eventNext + k) % 12];
+        const char* line = eventLog[(eventNext + k) % EVENT_LINES];
         if (!line[0]) continue;
         if (!first) j += ",";
         first = false;
